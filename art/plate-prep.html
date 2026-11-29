@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>宋画母版制作台</title>
+<link rel="icon" href="data:,"><style>body{margin:0}canvas{display:block;width:100%}</style>
+<canvas width="2560" height="1440"></canvas>
+<script type="module">
+import { PLATE_PREP } from './schools.mjs'
+
+const smooth = t => {
+  t = Math.max(0, Math.min(1, t))
+  return t * t * (3 - 2 * t)
+}
+
+window.preparePlate = async function (school) {
+  const spec = PLATE_PREP[school]
+  const image = new Image()
+  image.src = '/refs/song/originals/' + school + '.jpg'
+  await image.decode()
+  const canvas = document.querySelector('canvas')
+  const { width, height } = canvas
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  const [sx, sy, sw, sh] = spec.crop.map((v, i) => v * (i % 2 ? image.height : image.width))
+  const dh = height * spec.destHeight, dw = dh * sw / sh
+  const dx = width * spec.destRight - dw, dy = height * spec.destBottom - dh
+  ctx.clearRect(0, 0, width, height)
+  ctx.save()
+  ctx.translate(spec.flipX ? dx + dw : dx, dy)
+  if (spec.flipX) ctx.scale(-1, 1)
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(image, sx, sy, sw, sh, 0, 0, dw, dh)
+  ctx.restore()
+  const bitmap = ctx.getImageData(0, 0, width, height)
+  const data = bitmap.data
+  let seed = 1937
+  for (let y = 0; y < height; y++) {
+    const v = y / height
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4, u = x / width
+      const edge = smooth((y - dy) / spec.featherPx) * smooth((x - dx) / spec.featherPx)
+      const corridor = smooth((u - 0.10) / 0.19) * smooth((0.86 - u) / 0.19) * smooth((1.04 - v) / 0.26)
+      const weight = edge * (1 - 0.91 * corridor) * data[i + 3] / 255
+      const pigment = spec.mineralBoost ? smooth(((data[i + 1] - .62 * data[i]) - 21) / 14)
+        * smooth((spec.paper[0] - data[i]) / 43) : 0
+      // Remove the brown cast of aged silk without turning neutral ink blue.
+      const density = 0.2126 * (data[i] - spec.paper[0]) +
+        0.7152 * (data[i+1] - spec.paper[1]) + 0.0722 * (data[i+2] - spec.paper[2])
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      const grain = (seed / 4294967296 - 0.5) * 1.3 + (v - 0.5) * 1.8
+      for (let c = 0; c < 3; c++) {
+        const chroma = data[i+c] - spec.paper[c] - density
+        const ink = (density + chroma * (spec.mineralBoost ? 0.65 : 0.22)) * spec.toneLift
+        const tint = c === 0 ? -20 : c === 1 ? 6 : 11
+        data[i+c] = spec.silk[c] + grain + weight * (ink + pigment * tint)
+      }
+      data[i+3] = 255
+    }
+  }
+  ctx.putImageData(bitmap, 0, 0)
+  return canvas.toDataURL('image/png').split(',')[1]
+}
+</script></html>

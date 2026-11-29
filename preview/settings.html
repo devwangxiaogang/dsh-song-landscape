@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>设置面板预览（480px）· 宋画清供</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { min-height: 100%; margin: 0; }
+  html {
+    --dsw-font-family: var(--dsh-font-family-text-default, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif);
+  }
+  body {
+    background: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: var(--dsw-font-family);
+    font-size: 14px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  .frame, .root, .host { min-height: 100vh; background: var(--dsw-alias-bg-base); }
+  .wrap {
+    display: flex;
+    justify-content: center;
+    padding: 40px 16px;
+  }
+  /* 480px width gate container mirroring DSH Settings -> General inner card */
+  .settings-panel {
+    width: 480px;
+    max-width: 480px;
+    background: var(--dsw-alias-bg-overlay);
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    border-radius: var(--dsw-radius-panel, 14px);
+    padding: 6px 18px 14px;
+    box-shadow: var(--dsw-shadow-lv2);
+    overflow-x: auto;
+  }
+  .settings-panel h3 {
+    margin: 12px 0 10px;
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    color: var(--dsw-alias-label-secondary);
+    font-weight: 500;
+  }
+  .divider { height: 0.5px; background: var(--dsw-alias-border-l1); margin: 4px 0; }
+  .fake-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 0;
+  }
+  .fake-row__title { font-size: 13px; color: var(--dsw-alias-label-primary); }
+  .fake-row__hint { font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
+  .fake-btn {
+    height: 26px;
+    padding: 0 12px;
+    border-radius: var(--dsw-radius-xs, 4px);
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    background: var(--dsw-alias-bg-layer-2);
+    color: var(--dsw-alias-label-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  #song-row-host { padding: 8px 0; }
+</style>
+</head>
+<body>
+<div class="frame"><div class="root"><div class="host">
+  <div class="wrap">
+    <section class="settings-panel" id="settings-panel" aria-label="通用设置">
+      <h3>通用</h3>
+      <div class="divider"></div>
+      <div class="fake-row">
+        <div>
+          <div class="fake-row__title">外观主题</div>
+          <div class="fake-row__hint" id="tone-label">浅色 / 深色切换</div>
+        </div>
+        <button type="button" class="fake-btn" id="btn-toggle-tone">切换明暗</button>
+      </div>
+      <div class="divider"></div>
+      <div id="song-row-host"></div>
+      <div class="divider"></div>
+      <div class="fake-row">
+        <div>
+          <div class="fake-row__title">发送快捷键</div>
+          <div class="fake-row__hint">Enter 发送 · Shift+Enter 换行</div>
+        </div>
+        <button type="button" class="fake-btn">Enter</button>
+      </div>
+    </section>
+  </div>
+</div></div></div>
+
+<script>
+  window.__ModuleLoader__ = { load(def) { window.__SONG_DEF__ = def } }
+</script>
+<script src="/plugins/dsh-song-landscape/client"></script>
+<script>
+(function () {
+  const params = new URLSearchParams(location.search)
+  const STORE_PREFIX = 'dsh-song-landscape'
+
+  const panel = document.getElementById('settings-panel')
+  if (params.get('width')) {
+    const w = Math.max(320, Number(params.get('width')) || 480)
+    panel.style.width = `${w}px`
+    panel.style.maxWidth = `${w}px`
+  }
+
+  if (params.get('conflict') === 'ink') {
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith(STORE_PREFIX + ':')) localStorage.removeItem(k)
+      }
+    } catch {}
+    document.documentElement.dataset.inkSkin = 'ink'
+    const fakeInk = document.createElement('div')
+    fakeInk.id = 'dsh-ink-scene'
+    document.documentElement.appendChild(fakeInk)
+  } else {
+    try {
+      if (params.get('mode')) localStorage.setItem(`${STORE_PREFIX}:mode`, params.get('mode'))
+      if (params.get('school')) localStorage.setItem(`${STORE_PREFIX}:school`, params.get('school'))
+      if (params.get('motion')) localStorage.setItem(`${STORE_PREFIX}:motion`, params.get('motion'))
+      if (params.get('mood') || params.get('atmosphereMode')) {
+        const prev = JSON.parse(localStorage.getItem(`${STORE_PREFIX}:atmosphere`) || '{}')
+        const next = {
+          mode: params.get('atmosphereMode') || (params.get('mood') ? 'manual' : prev.mode || 'manual'),
+          mood: params.get('mood') || prev.mood || 'clear',
+          city: params.get('city') ?? prev.city ?? '',
+        }
+        localStorage.setItem(`${STORE_PREFIX}:atmosphere`, JSON.stringify(next))
+      }
+      const chromeKeys = ['mounting', 'colophon', 'brandSeal', 'bodySerif']
+      if (chromeKeys.some((k) => params.has(k))) {
+        const prev = JSON.parse(localStorage.getItem(`${STORE_PREFIX}:chrome`) || '{}')
+        for (const k of chromeKeys) {
+          if (params.has(k)) prev[k] = params.get(k) !== 'off' && params.get(k) !== '0' && params.get(k) !== 'false'
+        }
+        localStorage.setItem(`${STORE_PREFIX}:chrome`, JSON.stringify(prev))
+      }
+    } catch {}
+  }
+
+  const FACTORY_TOKENS = {
+    light: {
+      '--dsw-alias-bg-base': '#ffffff',
+      '--dsw-alias-bg-layer-1': '#f7f8fa',
+      '--dsw-alias-bg-layer-2': '#f2f3f5',
+      '--dsw-alias-bg-overlay': '#ffffff',
+      '--dsw-alias-border-l1': 'rgba(0,0,0,0.08)',
+      '--dsw-alias-border-l2': 'rgba(0,0,0,0.14)',
+      '--dsw-alias-border-l3': 'rgba(0,0,0,0.22)',
+      '--dsw-alias-label-primary': '#1f2329',
+      '--dsw-alias-label-secondary': '#4e5969',
+      '--dsw-alias-label-tertiary': '#86909c',
+      '--dsw-alias-brand-primary': '#4d6bfe',
+      '--dsw-alias-interactive-bg-hover': 'rgba(0,0,0,0.05)',
+      '--dsw-alias-switch-thumb': '#ffffff',
+      '--dsw-alias-state-warn-label': '#b06000',
+      '--dsw-alias-state-warn-tertiary': 'rgba(176,96,0,0.14)',
+      '--dsw-shadow-lv2': '0 4px 14px rgba(0,0,0,0.10)',
+    },
+    dark: {
+      '--dsw-alias-bg-base': '#121417',
+      '--dsw-alias-bg-layer-1': '#1a1d22',
+      '--dsw-alias-bg-layer-2': '#22262c',
+      '--dsw-alias-bg-overlay': '#1e2228',
+      '--dsw-alias-border-l1': 'rgba(255,255,255,0.09)',
+      '--dsw-alias-border-l2': 'rgba(255,255,255,0.15)',
+      '--dsw-alias-border-l3': 'rgba(255,255,255,0.24)',
+      '--dsw-alias-label-primary': '#f2f3f5',
+      '--dsw-alias-label-secondary': '#c5c8ce',
+      '--dsw-alias-label-tertiary': '#8a9099',
+      '--dsw-alias-brand-primary': '#6e8bff',
+      '--dsw-alias-interactive-bg-hover': 'rgba(255,255,255,0.08)',
+      '--dsw-alias-switch-thumb': '#0e1013',
+      '--dsw-alias-state-warn-label': '#e6b450',
+      '--dsw-alias-state-warn-tertiary': 'rgba(230,180,80,0.18)',
+      '--dsw-shadow-lv2': '0 4px 16px rgba(0,0,0,0.45)',
+    },
+  }
+
+  /* ---- Minimal hooks-capable React renderer ---- */
+  const states = []
+  const effects = []
+  let stateCursor = 0
+  let effectCursor = 0
+
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    useState(initial) {
+      const idx = stateCursor++
+      if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial
+      return [states[idx], (next) => {
+        const val = typeof next === 'function' ? next(states[idx]) : next
+        if (Object.is(val, states[idx])) return
+        states[idx] = val
+        rerender()
+      }]
+    },
+    useEffect(fn, deps) {
+      const idx = effectCursor++
+      const prev = effects[idx]
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, i) => !Object.is(d, prev.deps[i]))
+      if (changed) {
+        if (typeof prev?.cleanup === 'function') prev.cleanup()
+        const cleanup = fn()
+        effects[idx] = { deps, cleanup }
+      }
+    },
+    useRef(initial) {
+      const idx = stateCursor++
+      if (!(idx in states)) states[idx] = { current: initial }
+      return states[idx]
+    },
+    useMemo(fn) { return fn() },
+    useCallback(fn) { return fn },
+    Fragment: ({ children }) => children,
+  }
+
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  function renderNode(node) {
+    if (node == null || node === false || node === true) return document.createTextNode('')
+    if (typeof node === 'string' || typeof node === 'number') return document.createTextNode(String(node))
+    if (Array.isArray(node)) {
+      const f = document.createDocumentFragment()
+      for (const c of node.flat(Infinity)) f.append(renderNode(c))
+      return f
+    }
+    if (typeof node.type === 'function') return renderNode(node.type({ ...node.props, children: node.children }))
+    const el = node.type === 'svg' ? document.createElementNS(SVG_NS, 'svg') : document.createElement(node.type)
+    for (const [k, v] of Object.entries(node.props || {})) {
+      if (k === 'children' || k === 'key' || v == null) continue
+      if (k === 'className') el.setAttribute('class', String(v))
+      else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v)
+      else if (k.startsWith('on') && typeof v === 'function') {
+        const ev = k === 'onChange' && el.tagName === 'INPUT' ? 'input' : k.slice(2).toLowerCase()
+        el.addEventListener(ev, v)
+      } else if (typeof v === 'boolean' && /^(disabled|checked|readOnly|hidden)$/.test(k)) {
+        el[k] = v
+      } else if (v !== false) {
+        el.setAttribute(k, v === true ? '' : String(v))
+      }
+    }
+    for (const c of (node.children || []).flat(Infinity)) el.append(renderNode(c))
+    return el
+  }
+
+  const layers = new Map()
+  const handlers = new Set()
+  const registered = []
+  let scheme = (params.get('tone') || params.get('scheme')) === 'dark' ? 'dark' : 'light'
+  let appliedKeys = []
+
+  function composeTokens() {
+    const out = { ...FACTORY_TOKENS[scheme] }
+    for (const pairs of layers.values()) {
+      for (const [k, pair] of Object.entries(pairs)) out[k] = pair[scheme] ?? pair.light
+    }
+    return out
+  }
+
+  function publish() {
+    const toks = composeTokens()
+    for (const k of appliedKeys) document.body.style.removeProperty(k)
+    appliedKeys = Object.keys(toks)
+    for (const [k, v] of Object.entries(toks)) document.body.style.setProperty(k, v)
+    document.documentElement.style.colorScheme = scheme
+    document.body.toggleAttribute('data-ds-dark-theme', scheme === 'dark')
+    document.getElementById('tone-label').textContent = scheme === 'dark' ? '当前：深色（暗绢）' : '当前：浅色（古绢）'
+    for (const fn of handlers) fn()
+    rerender()
+  }
+
+  const theme = {
+    register: () => () => {},
+    overrideTokens(source, pairs) {
+      layers.set(source, pairs)
+      publish()
+      return () => { layers.delete(source); publish() }
+    },
+    getTheme: () => ({
+      preference: scheme,
+      fontSizes: {},
+      fontFamilies: {},
+      active: { id: scheme, colorScheme: scheme, tokens: composeTokens() },
+      themes: [],
+      revision: 0,
+    }),
+    on: () => {},
+  }
+
+  const ctx = {
+    theme,
+    effect: (fn) => fn(),
+    on(ev, fn) { if (ev === 'theme/change') handlers.add(fn) },
+    slots: {
+      inject(key, cb) { cb() },
+      register(options, Component) {
+        registered.push({ options, Component })
+        return () => {}
+      },
+    },
+    logger: console,
+  }
+
+  let mod = null
+  publish()
+
+  mod = window.__SONG_DEF__.factory((name) => {
+    if (name === 'react') return React
+    throw new Error('unexpected require: ' + name)
+  })
+  mod.apply(ctx)
+
+  function rerender() {
+    if (!mod) return
+    const host = document.getElementById('song-row-host')
+    const row = registered.find((r) => r.options.name === 'settings.general.item')
+    if (!host || !row) return
+    const focused = document.activeElement
+    const wasInput = focused && focused.tagName === 'INPUT' && host.contains(focused)
+    const selStart = wasInput ? focused.selectionStart : null
+    stateCursor = 0
+    effectCursor = 0
+    host.replaceChildren(renderNode(row.Component({ skin: mod.__art?.skin })))
+    if (wasInput) {
+      const inp = host.querySelector('input')
+      if (inp) {
+        inp.focus()
+        if (typeof selStart === 'number') inp.setSelectionRange(selStart, selStart)
+      }
+    }
+  }
+
+  document.getElementById('btn-toggle-tone').addEventListener('click', () => {
+    scheme = scheme === 'dark' ? 'light' : 'dark'
+    publish()
+  })
+
+  publish()
+  window.__SETTINGS_PREVIEW__ = {
+    panel,
+    setTone(next) { scheme = next === 'dark' ? 'dark' : 'light'; publish() },
+    getSkin: () => mod.__art?.skin,
+  }
+
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => { window.__READY__ = true })
+  })
+})()
+</script>
+</body>
+</html>

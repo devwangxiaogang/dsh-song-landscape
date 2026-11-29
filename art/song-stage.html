@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Song Painting Stage B Baker</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 2048px; height: 1152px; overflow: hidden; background: #000; }
+  canvas { display: block; width: 2048px; height: 1152px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="2048" height="1152"></canvas>
+<script type="module">
+import { SCHOOLS, SHELL_VEIL, SAFE_ZONE, SAFE_ZONE_TARGETS } from './schools.mjs'
+
+const W = 2048
+const H = 1152
+
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
+const lerp = (a, b, t) => a + (b - a) * t
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0 || 1), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+function mulberry32(seed) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** sRGB byte (0..255) → linear light (0..1) lookup table for fast CIE L* & WCAG. */
+const SRGB_TO_LIN = new Float32Array(256)
+for (let i = 0; i < 256; i += 1) {
+  const c = i / 255
+  SRGB_TO_LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+}
+
+function relLuminance(r, g, b) {
+  const ri = clamp(Math.round(r), 0, 255)
+  const gi = clamp(Math.round(g), 0, 255)
+  const bi = clamp(Math.round(b), 0, 255)
+  return 0.2126 * SRGB_TO_LIN[ri] + 0.7152 * SRGB_TO_LIN[gi] + 0.0722 * SRGB_TO_LIN[bi]
+}
+
+function yToLstar(Y) {
+  return Y > 0.008856 ? 116 * Math.cbrt(Y) - 16 : 903.3 * Y
+}
+
+function wcagContrast(Y1, Y2) {
+  const hi = Math.max(Y1, Y2)
+  const lo = Math.min(Y1, Y2)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+/** Value noise grid for organic clouds, patina, and non-boxy safe-zone feathering. */
+function makeValueNoise(seed, gx, gy) {
+  const rng = mulberry32(seed)
+  const grid = new Float32Array(gx * gy)
+  for (let i = 0; i < grid.length; i += 1) grid[i] = rng()
+  return (nx, ny) => {
+    const fx = clamp(nx, 0, 0.9999) * (gx - 1)
+    const fy = clamp(ny, 0, 0.9999) * (gy - 1)
+    const x0 = Math.floor(fx)
+    const y0 = Math.floor(fy)
+    const x1 = Math.min(gx - 1, x0 + 1)
+    const y1 = Math.min(gy - 1, y0 + 1)
+    const tx = fx - x0
+    const ty = fy - y0
+    const ux = tx * tx * (3 - 2 * tx)
+    const uy = ty * ty * (3 - 2 * ty)
+    const a = lerp(grid[y0 * gx + x0], grid[y0 * gx + x1], ux)
+    const b = lerp(grid[y1 * gx + x0], grid[y1 * gx + x1], ux)
+    return lerp(a, b, uy)
+  }
+}
+
+function loadImage(url) {
+  return new Promise((ok, fail) => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => ok(img)
+    img.onerror = () => fail(new Error(`Failed to load image: ${url}`))
+    img.src = url
+  })
+}
+
+/** Draw image cover-fitted to (W, H) without distortion. */
+function drawCover(ctx, img, w, h) {
+  const iw = img.naturalWidth || img.width
+  const ih = img.naturalHeight || img.height
+  const scale = Math.max(w / iw, h / ih)
+  const sw = iw * scale
+  const sh = ih * scale
+  const dx = (w - sw) * 0.5
+  const dy = (h - sh) * 0.5
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(img, dx, dy, sw, sh)
+}
+
+/** Draw clean Phase-1 placeholder silk plate with subtle flank silhouette. */
+function drawPlaceholder(ctx, school, mood, tone) {
+  const p = school.placeholder
+  const dark = tone === 'dark'
+  const base = dark ? p.darkSilk : p.lightSilk
+  const acc = dark ? p.darkAccent : p.lightAccent
+
+  const grad = ctx.createLinearGradient(0, 0, 0, H)
+  if (dark) {
+    grad.addColorStop(0, `rgb(${Math.max(4, base[0] - 4)},${Math.max(6, base[1] - 4)},${Math.max(8, base[2] - 4)})`)
+    grad.addColorStop(0.58, `rgb(${base[0]},${base[1]},${base[2]})`)
+    grad.addColorStop(1, `rgb(${base[0] + 6},${base[1] + 8},${base[2] + 10})`)
+  } else {
+    const skyDelta = mood === 'wet' ? -8 : mood === 'snow' ? -6 : mood === 'cloud' ? -4 : 4
+    grad.addColorStop(0, `rgb(${clamp(base[0] + skyDelta, 0, 255)},${clamp(base[1] + skyDelta, 0, 255)},${clamp(base[2] + skyDelta, 0, 255)})`)
+    grad.addColorStop(0.62, `rgb(${base[0]},${base[1]},${base[2]})`)
+    grad.addColorStop(1, `rgb(${clamp(base[0] - 8, 0, 255)},${clamp(base[1] - 8, 0, 255)},${clamp(base[2] - 10, 0, 255)})`)
+  }
+  ctx.fillStyle = grad
+  ctx.fillRect(0, 0, W, H)
+
+  // Subtle right-flank mountain silhouette hint (kept outside central safe zone)
+  ctx.save()
+  ctx.globalAlpha = dark ? 0.24 : 0.16
+  ctx.fillStyle = `rgb(${acc[0]},${acc[1]},${acc[2]})`
+  ctx.beginPath()
+  ctx.moveTo(W * 0.76, H)
+  ctx.bezierCurveTo(W * 0.80, H * 0.70, W * 0.86, H * 0.44, W * 0.94, H * 0.36)
+  ctx.lineTo(W, H * 0.40)
+  ctx.lineTo(W, H)
+  ctx.closePath()
+  ctx.fill()
+
+  ctx.globalAlpha = dark ? 0.14 : 0.10
+  ctx.beginPath()
+  ctx.moveTo(0, H)
+  ctx.bezierCurveTo(W * 0.06, H * 0.78, W * 0.14, H * 0.72, W * 0.22, H)
+  ctx.closePath()
+  ctx.fill()
+  ctx.restore()
+}
+
+/** Synthesize fallback depth buffer from school's maskPrior when mask PNG is absent. */
+function buildPriorDepth(school, mw, mh) {
+  const buf = new Float32Array(mw * mh)
+  const { nearHotspots = [], midHotspots = [] } = school.maskPrior
+  for (let y = 0; y < mh; y += 1) {
+    const ny = y / (mh - 1)
+    for (let x = 0; x < mw; x += 1) {
+      const nx = x / (mw - 1)
+      let near = 0
+      for (const h of nearHotspots) {
+        const d2 = ((nx - h.cx) / h.rx) ** 2 + ((ny - h.cy) / h.ry) ** 2
+        near = Math.max(near, h.w * Math.exp(-d2 * 1.4))
+      }
+      let mid = 0
+      for (const h of midHotspots) {
+        const d2 = ((nx - h.cx) / h.rx) ** 2 + ((ny - h.cy) / h.ry) ** 2
+        mid = Math.max(mid, h.w * Math.exp(-d2 * 1.35))
+      }
+      buf[y * mw + x] = clamp(Math.max(near, mid * 0.56), 0, 1)
+    }
+  }
+  return buf
+}
+
+/** Sample a Float32Array grid bilinearly at normalized (nx, ny). */
+function sampleGrid(grid, gw, gh, nx, ny) {
+  const fx = clamp(nx, 0, 0.9999) * (gw - 1)
+  const fy = clamp(ny, 0, 0.9999) * (gh - 1)
+  const x0 = Math.floor(fx)
+  const y0 = Math.floor(fy)
+  const x1 = Math.min(gw - 1, x0 + 1)
+  const y1 = Math.min(gh - 1, y0 + 1)
+  const tx = fx - x0
+  const ty = fy - y0
+  const a = lerp(grid[y0 * gw + x0], grid[y0 * gw + x1], tx)
+  const b = lerp(grid[y1 * gw + x0], grid[y1 * gw + x1], tx)
+  return lerp(a, b, ty)
+}
+
+/** Precompute half-res luminance and vertical Sobel gradient gy (for ridge-top snow & rims). */
+function computeRidgeField(data, w, h) {
+  const hw = w >> 1
+  const hh = h >> 1
+  const lum = new Float32Array(hw * hh)
+  for (let y = 0; y < hh; y += 1) {
+    const sy = y << 1
+    for (let x = 0; x < hw; x += 1) {
+      const idx = (sy * w + (x << 1)) * 4
+      lum[y * hw + x] = (0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2]) / 255
+    }
+  }
+  const ridge = new Float32Array(hw * hh)
+  for (let y = 1; y < hh - 1; y += 1) {
+    const rowUp = (y - 1) * hw
+    const rowMid = y * hw
+    const rowDn = (y + 1) * hw
+    for (let x = 1; x < hw - 1; x += 1) {
+      // Positive when moving downward transitions from brighter sky/mist into darker ridge top.
+      const gyTop = lum[rowUp + x - 1] + 2 * lum[rowUp + x] + lum[rowUp + x + 1]
+      const gyBot = lum[rowDn + x - 1] + 2 * lum[rowDn + x] + lum[rowDn + x + 1]
+      const drop = (gyTop - gyBot) * 0.25
+      ridge[rowMid + x] = drop > 0 ? drop : 0
+    }
+  }
+  // Light 3x3 smoothing so snow glaze looks brushed rather than pixelated.
+  const smooth = new Float32Array(hw * hh)
+  for (let y = 1; y < hh - 1; y += 1) {
+    for (let x = 1; x < hw - 1; x += 1) {
+      let sum = 0
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const r = (y + dy) * hw
+        sum += ridge[r + x - 1] + ridge[r + x] + ridge[r + x + 1]
+      }
+      smooth[y * hw + x] = sum / 9
+    }
+  }
+  return { ridge: smooth, hw, hh }
+}
+
+/** Build non-periodic organic silk warp & weft 1D profiles (zero grid moiré). */
+function buildSilkProfiles(seed, w, h) {
+  const rng = mulberry32(seed ^ 0x9137)
+  const warp = new Float32Array(w)
+  const weft = new Float32Array(h)
+  const p1 = rng() * 6.28
+  const p2 = rng() * 6.28
+  const p3 = rng() * 6.28
+  for (let x = 0; x < w; x += 1) {
+    const s =
+      Math.sin(x * 1.13 + p1) * 0.34 +
+      Math.sin(x * 0.517 + p2) * 0.28 +
+      Math.sin(x * 0.193 + p3) * 0.18 +
+      (rng() - 0.5) * 0.42
+    warp[x] = s
+  }
+  for (let y = 0; y < h; y += 1) {
+    const s =
+      Math.sin(y * 1.27 + p2) * 0.36 +
+      Math.sin(y * 0.471 + p3) * 0.26 +
+      Math.sin(y * 0.167 + p1) * 0.18 +
+      (rng() - 0.5) * 0.42
+    weft[y] = s
+  }
+  return { warp, weft }
+}
+
+/** Compute organic feathered safe-zone veil weight [0..1] for each pixel (zero boxy seam). */
+function buildSafeZoneMask(seed, mw, mh) {
+  const mask = new Float32Array(mw * mh)
+  const edgeNoise = makeValueNoise(seed ^ 0x3c11, 14, 9)
+  const cx = (SAFE_ZONE.x0 + SAFE_ZONE.x1) * 0.5 // 0.50
+  const cy = (SAFE_ZONE.y0 + SAFE_ZONE.y1) * 0.5 // 0.48
+  const rx = (SAFE_ZONE.x1 - SAFE_ZONE.x0) * 0.5 // 0.26
+  const ry = (SAFE_ZONE.y1 - SAFE_ZONE.y0) * 0.5 // 0.38
+
+  for (let y = 0; y < mh; y += 1) {
+    const ny = y / (mh - 1)
+    for (let x = 0; x < mw; x += 1) {
+      const nx = x / (mw - 1)
+      const jitter = (edgeNoise(nx, ny) - 0.5) * 0.05
+      const dx = Math.abs(nx - cx) / (rx + jitter)
+      const dy = Math.abs(ny - cy) / (ry + jitter)
+      // Super-ellipse (n=3.2): smoothly covers the full x:24-76%, y:10-86% corridor
+      // while feathering organically into flanking mountains like Song 烟岚气口.
+      const dist = Math.pow(Math.pow(dx, 3.2) + Math.pow(dy, 3.2), 1 / 3.2)
+      mask[y * mw + x] = 1 - smoothstep(0.86, 1.38, dist)
+    }
+  }
+  return mask
+}
+
+/** Measure exact post-4-layer DSH composite L*, sigma, and WCAG inside SAFE_ZONE. */
+function measureSafeZone(data, tone) {
+  const veil = SHELL_VEIL[tone]
+  const A4 = veil.compositeAlpha
+  const invA = 1 - A4
+  const [vr, vg, vb] = veil.rgb
+
+  const x0 = Math.round(SAFE_ZONE.x0 * W)
+  const x1 = Math.round(SAFE_ZONE.x1 * W)
+  const y0 = Math.round(SAFE_ZONE.y0 * H)
+  const y1 = Math.round(SAFE_ZONE.y1 * H)
+
+  const lStars = []
+  const yPrimes = []
+  const rawLStars = []
+  const compYs = []
+
+  const step = 4
+  for (let y = y0; y < y1; y += step) {
+    for (let x = x0; x < x1; x += step) {
+      const idx = (y * W + x) * 4
+      const rr = data[idx]
+      const rg = data[idx + 1]
+      const rb = data[idx + 2]
+      const cr = vr * A4 + rr * invA
+      const cg = vg * A4 + rg * invA
+      const cb = vb * A4 + rb * invA
+
+      const rawY = relLuminance(rr, rg, rb)
+      const compY = relLuminance(cr, cg, cb)
+      rawLStars.push(yToLstar(rawY))
+      lStars.push(yToLstar(compY))
+      compYs.push(compY)
+      yPrimes.push(0.299 * cr + 0.587 * cg + 0.114 * cb)
+    }
+  }
+
+  const n = lStars.length || 1
+  let sumL = 0
+  let sumRawL = 0
+  let sumYp = 0
+  for (let i = 0; i < n; i += 1) {
+    sumL += lStars[i]
+    sumRawL += rawLStars[i]
+    sumYp += yPrimes[i]
+  }
+  const meanL = sumL / n
+  const meanRawL = sumRawL / n
+  const meanYp = sumYp / n
+
+  let varL = 0
+  let varYp = 0
+  for (let i = 0; i < n; i += 1) {
+    const dl = lStars[i] - meanL
+    const dy = yPrimes[i] - meanYp
+    varL += dl * dl
+    varYp += dy * dy
+  }
+  const sigmaL = Math.sqrt(varL / n)
+  const sigmaY = Math.sqrt(varYp / n)
+
+  lStars.sort((a, b) => a - b)
+  compYs.sort((a, b) => a - b)
+  const p10L = lStars[Math.floor(n * 0.1)]
+  const p90L = lStars[Math.floor(n * 0.9)]
+  const worstBgY = tone === 'light' ? compYs[Math.floor(n * 0.08)] : compYs[Math.floor(n * 0.92)]
+
+  const primaryTextY = tone === 'light' ? relLuminance(32, 30, 27) : relLuminance(237, 229, 212)
+  const tertiaryTextY = tone === 'light' ? relLuminance(99, 90, 76) : relLuminance(152, 146, 132)
+
+  return {
+    meanRawL: +meanRawL.toFixed(2),
+    meanCompositeL: +meanL.toFixed(2),
+    p10CompositeL: +p10L.toFixed(2),
+    p90CompositeL: +p90L.toFixed(2),
+    sigmaL: +sigmaL.toFixed(2),
+    sigmaY: +sigmaY.toFixed(2),
+    wcagPrimaryWorst: +wcagContrast(primaryTextY, worstBgY).toFixed(2),
+    wcagTertiaryWorst: +wcagContrast(tertiaryTextY, worstBgY).toFixed(2),
+  }
+}
+
+async function renderStage() {
+  const params = new URLSearchParams(location.search)
+  const schoolId = params.get('school') || 'qinglv'
+  const mood = params.get('mood') || 'clear'
+  const tone = params.get('tone') === 'dark' ? 'dark' : 'light'
+  const isPlaceholder = params.get('placeholder') === '1'
+  const school = SCHOOLS[schoolId]
+  if (!school) throw new Error(`Unknown school: ${schoolId}`)
+
+  const canvas = document.getElementById('stage')
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+
+  // 1) Draw raw masterplate (or Phase-1 placeholder)
+  if (isPlaceholder) {
+    drawPlaceholder(ctx, school, mood, tone)
+  } else {
+    const rawUrl = params.get('raw') || `/${school.rawFile}`
+    const rawImg = await loadImage(rawUrl)
+    drawCover(ctx, rawImg, W, H)
+  }
+
+  // 2) Load depth mask (512x288 grid) or fall back to school choreography prior
+  const mw = 512
+  const mh = 288
+  let depthGrid
+  if (!isPlaceholder) {
+    const maskUrl = params.get('mask') || `/${school.maskFile}`
+    try {
+      const maskImg = await loadImage(maskUrl)
+      const mc = document.createElement('canvas')
+      mc.width = mw
+      mc.height = mh
+      const mctx = mc.getContext('2d', { willReadFrequently: true })
+      mctx.drawImage(maskImg, 0, 0, mw, mh)
+      const mdata = mctx.getImageData(0, 0, mw, mh).data
+      depthGrid = new Float32Array(mw * mh)
+      for (let i = 0; i < depthGrid.length; i += 1) depthGrid[i] = mdata[i * 4] / 255
+    } catch {
+      depthGrid = buildPriorDepth(school, mw, mh)
+    }
+  } else {
+    depthGrid = buildPriorDepth(school, mw, mh)
+  }
+
+  const imgData = ctx.getImageData(0, 0, W, H)
+  const data = imgData.data
+  const g = school.grade
+  const dark = tone === 'dark'
+  const isSnowScene = mood === 'snow' || (school.grade.snowLightDefault && mood === 'clear')
+
+  // Precompute ridge Sobel field, silk warp-weft profiles, mist noise, and safe-zone mask
+  const { ridge, hw, hh } = computeRidgeField(data, W, H)
+  const { warp, weft } = buildSilkProfiles(school.seed, W, H)
+  const mistNoise = makeValueNoise(school.seed ^ 0x4f21, 18, 11)
+  const patinaNoise = makeValueNoise(school.seed ^ 0x7719, 24, 14)
+  const safeMask = buildSafeZoneMask(school.seed, mw, mh)
+
+  const [silkLr, silkLg, silkLb] = g.silkLight
+  const [silkDr, silkDg, silkDb] = g.silkDark
+  const [mistLr, mistLg, mistLb] = g.mistLight
+  const [mistDr, mistDg, mistDb] = g.mistDark
+  const [rimR, rimG, rimB] = g.darkRimTint
+
+  // Veil blend target color inside central reading safe zone
+  const veilTarget = dark
+    ? mood === 'snow'
+      ? [16, 24, 30]
+      : mood === 'wet'
+        ? [13, 19, 24]
+        : [silkDr, silkDg, silkDb]
+    : mood === 'snow' || school.grade.snowLightDefault
+      ? [235, 234, 228]
+      : mood === 'wet'
+        ? [234, 233, 224]
+        : mood === 'cloud'
+          ? [239, 235, 224]
+          : [silkLr, silkLg, silkLb]
+
+  // 3) Unified CPU pixel grading pass
+  for (let y = 0; y < H; y += 1) {
+    const ny = y / (H - 1)
+    const weftVal = weft[y]
+    const hy = Math.min(hh - 1, y >> 1)
+    for (let x = 0; x < W; x += 1) {
+      const nx = x / (W - 1)
+      const idx = (y * W + x) * 4
+
+      let r = data[idx] / 255
+      let gr = data[idx + 1] / 255
+      let b = data[idx + 2] / 255
+
+      const depth = sampleGrid(depthGrid, mw, mh, nx, ny)
+      const sz = sampleGrid(safeMask, mw, mh, nx, ny)
+      const cloudN = mistNoise(nx, ny)
+      const patina = (patinaNoise(nx, ny) - 0.5) * 0.022
+      const lum = 0.2126 * r + 0.7152 * gr + 0.0722 * b
+      const ridgeVal = ridge[hy * hw + Math.min(hw - 1, x >> 1)]
+
+      if (!dark) {
+        // ---- LIGHT MODE: aged silk warmth + mineral clarity ----
+        // Contrast around warm silk midpoint (0.68)
+        const c = g.lightContrast
+        r = clamp(0.68 + (r - 0.68) * c, 0, 1)
+        gr = clamp(0.68 + (gr - 0.68) * c, 0, 1)
+        b = clamp(0.68 + (b - 0.68) * c, 0, 1)
+
+        // Saturation
+        const l1 = 0.2126 * r + 0.7152 * gr + 0.0722 * b
+        let sat = g.lightSaturation
+        if (mood === 'cloud') sat *= 0.78
+        else if (mood === 'wet') sat *= 0.84
+        else if (mood === 'snow') sat *= 0.66
+        r = clamp(l1 + (r - l1) * sat, 0, 1)
+        gr = clamp(l1 + (gr - l1) * sat, 0, 1)
+        b = clamp(l1 + (b - l1) * sat, 0, 1)
+
+        // Subtle warm-silk balance on highlights
+        const hiMask = smoothstep(0.55, 0.96, l1) * 0.24
+        r = lerp(r, silkLr / 255, hiMask)
+        gr = lerp(gr, silkLg / 255, hiMask)
+        b = lerp(b, silkLb / 255, hiMask)
+
+        // Mood atmospheric passes (Light)
+        if (mood === 'cloud') {
+          const band = Math.exp(-(((ny - 0.46) / 0.26) ** 2))
+          const depthBelt = smoothstep(0.05, 0.35, depth) * (1 - smoothstep(0.55, 0.92, depth))
+          const mistAmt = clamp((0.18 + 0.32 * depthBelt + 0.16 * (1 - depth)) * band * (0.65 + 0.5 * cloudN), 0, 0.62)
+          r = lerp(r, mistLr / 255, mistAmt)
+          gr = lerp(gr, mistLg / 255, mistAmt)
+          b = lerp(b, mistLb / 255, mistAmt)
+        } else if (mood === 'wet') {
+          // Cool slate-indigo wash + wet-ink contrast on foreground rocks
+          r *= 0.935
+          gr *= 0.97
+          b = Math.min(1, b * 1.02)
+          const rockMask = smoothstep(0.35, 0.85, depth) * (1 - smoothstep(0.25, 0.72, l1))
+          const inkDeep = 1 - 0.14 * rockMask
+          r *= inkDeep
+          gr *= inkDeep
+          b *= inkDeep
+          const lowMist = smoothstep(0.36, 0.86, ny) * (1 - smoothstep(0.65, 0.96, depth)) * (0.24 + 0.22 * cloudN)
+          r = lerp(r, 0.87, lowMist)
+          gr = lerp(gr, 0.89, lowMist)
+          b = lerp(b, 0.88, lowMist)
+        } else if (mood === 'snow') {
+          // Cool silvery silk tone
+          r *= 0.965
+          gr *= 0.985
+          b = Math.min(1, b * 1.025)
+          // 染天留白: deepen outer upper sky strictly OUTSIDE safe zone (raw L* ~72-76)
+          const outerSky = (1 - sz) * (1 - smoothstep(0.08, 0.42, depth)) * (1 - smoothstep(0.05, 0.56, ny))
+          if (outerSky > 0.005) {
+            const skyAmt = outerSky * 0.42
+            r = lerp(r, 0.74, skyAmt)
+            gr = lerp(gr, 0.77, skyAmt)
+            b = lerp(b, 0.79, skyAmt)
+          }
+          // Sobel ridge-top snow glaze (clam-white 蛤粉 on upper-facing mountain crests)
+          const crest = smoothstep(0.028, 0.13, ridgeVal) * smoothstep(0.16, 0.48, depth) * (1 - smoothstep(0.84, 0.97, ny))
+          const snowGlaze = clamp(crest * 0.72, 0, 0.72)
+          r = lerp(r, 0.975, snowGlaze)
+          gr = lerp(gr, 0.968, snowGlaze)
+          b = lerp(b, 0.945, snowGlaze)
+          // Soft frost valley mist
+          const frostMist = (1 - smoothstep(0.55, 0.92, depth)) * Math.exp(-(((ny - 0.54) / 0.30) ** 2)) * (0.20 + 0.18 * cloudN)
+          r = lerp(r, 0.945, frostMist)
+          gr = lerp(gr, 0.948, frostMist)
+          b = lerp(b, 0.942, frostMist)
+        } else if (g.ranTianSky) {
+          // xuejing clear (晴雪): gentle 染天留白 strictly outside safe zone
+          const outerSky = (1 - sz) * (1 - smoothstep(0.08, 0.42, depth)) * (1 - smoothstep(0.06, 0.50, ny))
+          if (outerSky > 0.005) {
+            const skyAmt = outerSky * 0.28
+            r = lerp(r, 0.78, skyAmt)
+            gr = lerp(gr, 0.80, skyAmt)
+            b = lerp(b, 0.81, skyAmt)
+          }
+        }
+
+        // Organic silk warp-weft micro-patina (visible on bright silk, suppressed under heavy pigment)
+        const weaveAmt = g.weaveStrength * smoothstep(0.28, 0.88, lum) * (1 - sz * 0.45)
+        const tex = (warp[x] * 0.55 + weftVal * 0.45) * weaveAmt + patina * (1 - sz * 0.5)
+        r = clamp(r + tex, 0, 1)
+        gr = clamp(gr + tex * 0.96, 0, 1)
+        b = clamp(b + tex * 0.88, 0, 1)
+      } else {
+        // ---- DARK MODE: Non-Inverted Nocturnal Song LUT (靛墨夜山 / 泥金暗绢) ----
+        // Preserve ink-is-darker-than-silk hierarchy! Never invert outlines to bright white!
+        const dr = r - lum
+        const dg = gr - lum
+        const db = b - lum
+
+        // Retain the original ink hierarchy through the host's four dark
+        // surface layers. The brighter slope follows the painted flanks.
+        const flank = Math.max(smoothstep(0.64, 0.96, nx),
+          school.id === 'qinglv' ? 0.72 * (1 - smoothstep(0.02, 0.24, nx)) : 0)
+        const baseL = 0.018 + Math.pow(clamp(lum, 0, 1), 1.55) * (0.085 + 0.37 * flank)
+
+        // Base nocturnal indigo-slate silk hue
+        let nr = baseL * 0.74 + (silkDr / 255) * 0.26
+        let ng = baseL * 0.94 + (silkDg / 255) * 0.24
+        let nb = baseL * 1.12 + (silkDb / 255) * 0.24
+
+        // Retain muted mineral pigments (石青/石绿/赭石/泥金) without muddy browns
+        const chromaScale = 0.36 * g.darkMineralBoost * (0.45 + 0.55 * smoothstep(0.10, 0.75, lum))
+        nr += dr * chromaScale
+        ng += dg * chromaScale
+        nb += db * chromaScale
+
+        // Depth-masked moonlit mist & mountain-waist rim separation (outside safe zone)
+        const moonDist = Math.hypot((nx - 0.82) * 1.25, ny - 0.18)
+        const moonGlow = Math.exp(-moonDist * moonDist * 5.2) * (1 - depth * 0.75) * (1 - sz * 0.75)
+        const moonFactor = mood === 'clear' ? 0.08 : mood === 'cloud' ? 0.05 : mood === 'snow' ? 0.07 : 0.03
+        nr += moonGlow * moonFactor * 0.88
+        ng += moonGlow * moonFactor * 0.94
+        nb += moonGlow * moonFactor * 1.02
+
+        const waistRim =
+          smoothstep(0.12, 0.44, depth) *
+          (1 - smoothstep(0.56, 0.88, depth)) *
+          (1 - sz * 0.72) *
+          g.darkRimStrength *
+          (0.6 + 0.4 * cloudN)
+        nr = lerp(nr, rimR / 255, waistRim)
+        ng = lerp(ng, rimG / 255, waistRim)
+        nb = lerp(nb, rimB / 255, waistRim)
+
+        // Subtle nocturnal mood passes
+        if (mood === 'cloud') {
+          const mistAmt =
+            (1 - smoothstep(0.50, 0.88, depth)) *
+            Math.exp(-(((ny - 0.45) / 0.28) ** 2)) *
+            (0.22 + 0.20 * cloudN) *
+            (1 - sz * 0.55)
+          nr = lerp(nr, mistDr / 255, mistAmt)
+          ng = lerp(ng, mistDg / 255, mistAmt)
+          nb = lerp(nb, mistDb / 255, mistAmt)
+        } else if (mood === 'wet') {
+          nr *= 0.84
+          ng *= 0.90
+          nb *= 0.96
+          const lowMist = smoothstep(0.45, 0.88, ny) * (1 - depth * 0.7) * (0.16 + 0.14 * cloudN) * (1 - sz * 0.6)
+          nr = lerp(nr, 0.09, lowMist)
+          ng = lerp(ng, 0.14, lowMist)
+          nb = lerp(nb, 0.17, lowMist)
+        } else if (mood === 'snow') {
+          // Moonlit silver-indigo snow on upper-facing mountain ridges!
+          const crest = smoothstep(0.028, 0.13, ridgeVal) * smoothstep(0.16, 0.48, depth) * (1 - smoothstep(0.84, 0.97, ny))
+          const snowGlaze = clamp(crest * 0.48 * (1 - sz * 0.75), 0, 0.48)
+          nr = lerp(nr, 0.62, snowGlaze)
+          ng = lerp(ng, 0.70, snowGlaze)
+          nb = lerp(nb, 0.75, snowGlaze)
+          const frostMist = (1 - depth * 0.65) * Math.exp(-(((ny - 0.52) / 0.30) ** 2)) * (0.16 + 0.14 * cloudN) * (1 - sz * 0.65)
+          nr = lerp(nr, 0.15, frostMist)
+          ng = lerp(ng, 0.20, frostMist)
+          nb = lerp(nb, 0.24, frostMist)
+        }
+
+        // Delicate nocturnal silk micro-weave (very quiet so it never adds noise)
+        const weaveAmt = g.weaveStrength * 0.38 * (1 - sz * 0.6)
+        const tex = (warp[x] * 0.5 + weftVal * 0.5) * weaveAmt
+        r = clamp(nr + tex, 0, 1)
+        gr = clamp(ng + tex, 0, 1)
+        b = clamp(nb + tex * 1.05, 0, 1)
+      }
+
+      // 4) Initial feathered UI safe-zone veil (organic 烟岚气口)
+      const baseVeil = (dark ? g.veilBaseDark : g.veilBaseLight) * sz
+      if (baseVeil > 0.001) {
+        r = lerp(r, veilTarget[0] / 255, baseVeil)
+        gr = lerp(gr, veilTarget[1] / 255, baseVeil)
+        b = lerp(b, veilTarget[2] / 255, baseVeil)
+      }
+
+      data[idx] = clamp(Math.round(r * 255), 0, 255)
+      data[idx + 1] = clamp(Math.round(gr * 255), 0, 255)
+      data[idx + 2] = clamp(Math.round(b * 255), 0, 255)
+      data[idx + 3] = 255
+    }
+  }
+
+  // 5) Closed-loop perceptual verification & soft convergence inside SAFE_ZONE
+  // Guarantees post-4-layer composite L* and smoothness invariants on any masterplate.
+  const target = dark
+    ? SAFE_ZONE_TARGETS.dark
+    : isSnowScene
+      ? SAFE_ZONE_TARGETS.lightSnow
+      : SAFE_ZONE_TARGETS.lightDefault
+
+  let metrics = measureSafeZone(data, tone)
+  let convergePasses = 0
+
+  for (let pass = 0; pass < 8; pass += 1) {
+    const failsLight = !dark && (metrics.meanCompositeL < target.minCompositeL || metrics.p10CompositeL < target.minCompositeL - 2.0)
+    const failsDark = dark && (metrics.meanCompositeL > target.maxCompositeL || metrics.p90CompositeL > target.maxCompositeL + 1.5)
+    const failsSigma = metrics.sigmaL > target.maxSigmaL || metrics.sigmaY > target.maxSigmaY
+    const failsWcag = metrics.wcagPrimaryWorst < 7.2 || metrics.wcagTertiaryWorst < 4.6
+    if (!failsLight && !failsDark && !failsSigma && !failsWcag) break
+
+    convergePasses += 1
+    const boost = 0.24
+    for (let y = 0; y < H; y += 1) {
+      const ny = y / (H - 1)
+      for (let x = 0; x < W; x += 1) {
+        const nx = x / (W - 1)
+        const sz = sampleGrid(safeMask, mw, mh, nx, ny)
+        if (sz <= 0.002) continue
+        const wBlend = sz * boost
+        const idx = (y * W + x) * 4
+        data[idx] = Math.round(lerp(data[idx], veilTarget[0], wBlend))
+        data[idx + 1] = Math.round(lerp(data[idx + 1], veilTarget[1], wBlend))
+        data[idx + 2] = Math.round(lerp(data[idx + 2], veilTarget[2], wBlend))
+      }
+    }
+    metrics = measureSafeZone(data, tone)
+  }
+
+  ctx.putImageData(imgData, 0, 0)
+
+  window.__STAGE_METRICS__ = {
+    school: schoolId,
+    mood,
+    tone,
+    placeholder: isPlaceholder,
+    convergePasses,
+    ...metrics,
+  }
+  window.__READY__ = true
+}
+
+renderStage().catch((err) => {
+  window.__STAGE_ERROR__ = err && err.message ? err.message : String(err)
+  console.error('[song-stage]', err)
+})
+</script>
+</body>
+</html>

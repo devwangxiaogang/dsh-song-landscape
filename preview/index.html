@@ -1,0 +1,879 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>宋画清供 · DSH 离线预览</title>
+<style>
+  /* ------------------------------------------------------------------
+     Offline mock of the real DSH web shell for dsh-song-landscape.
+     Invariants preserved 1:1 with real DSH:
+       1. Four nested full-viewport bg-base layers (body > .frame > .root > .host)
+          producing exact composite opacity 1 - (1 - a)^4.
+       2. Stable host hooks: [data-sidebar-scrollport], [data-window-drag="true"],
+          [data-conversation-header-corner], [role="dialog"], and popover menu
+          reading --dsw-menu-surface-fill + --dsw-menu-backdrop-filter.
+       3. Factory DSH default light/dark tokens as the baseline layer so switching
+          to 原皮肤 demonstrates clean, zero-residual reversion.
+     ------------------------------------------------------------------ */
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  html {
+    --dsw-font-family: var(--dsh-font-family-text-default, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    --dsw-font-mono: var(--dsh-font-family-code, "Cascadia Code", Consolas, ui-monospace, monospace);
+  }
+  body {
+    background: var(--dsw-alias-bg-base);
+    color: var(--dsw-alias-label-primary);
+    font-family: var(--dsw-font-family);
+    font-size: 14px;
+    line-height: 1.72;
+    -webkit-font-smoothing: antialiased;
+  }
+  .frame, .root, .host { height: 100%; background: var(--dsw-alias-bg-base); }
+  .app { position: relative; display: flex; height: 100vh; }
+
+  /* Sidebar: [data-sidebar-scrollport] parent gets [data-song-sidebar] from plugin */
+  .side {
+    width: 268px;
+    flex: none;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--dsw-specific-sidebar-fill);
+    backdrop-filter: blur(22px) saturate(120%);
+    border-right: 0.5px solid var(--dsw-alias-border-l1);
+  }
+  .side__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 4px 8px 14px;
+    min-height: 36px;
+  }
+  .brand__mark, .brand__name { display: flex; align-items: center; }
+  .brand__default-mark {
+    width: 24px; height: 24px; border-radius: 6px;
+    background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-primary-foreground);
+    display: grid; place-items: center; font-size: 11px; font-weight: 700;
+  }
+  .brand__default-name { font-size: 14px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+  .nav {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 10px;
+    border-radius: var(--dsw-radius-sm, 6px);
+    color: var(--dsw-alias-label-secondary);
+    font-size: 13px;
+  }
+  .nav[data-active] {
+    background: var(--dsw-specific-sidebar-nav-item-active);
+    color: var(--dsw-alias-label-primary);
+  }
+  .nav[data-active]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 7px;
+    bottom: 7px;
+    width: 2.5px;
+    border-radius: 99px;
+    background: var(--dsw-specific-sidebar-nav-item-active-accent, var(--dsw-alias-brand-primary));
+  }
+  .nav i { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); opacity: .65; }
+  .nav[data-active] i { background: var(--dsw-alias-brand-primary); opacity: 1; }
+  .side__foot {
+    flex: none;
+    padding: 10px 12px 12px;
+    border-top: 0.5px solid var(--dsw-alias-border-l1);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .side__user {
+    appearance: none;
+    border: 0.5px solid var(--dsw-alias-border-l1);
+    background: var(--dsw-specific-sidebar-glass-fill);
+    color: var(--dsw-alias-label-primary);
+    border-radius: var(--dsw-radius-sm, 6px);
+    padding: 5px 10px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .side__user:hover { background: var(--dsw-specific-sidebar-glass-hover); }
+  .side__note { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+
+  /* Main column */
+  .main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 22px;
+    border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+    font-size: 12.5px;
+    color: var(--dsw-alias-label-tertiary);
+  }
+  .topbar__actions { display: flex; align-items: center; gap: 8px; }
+  .topbar__btn {
+    appearance: none;
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    background: var(--dsw-alias-button-floating-fill);
+    color: var(--dsw-alias-label-secondary);
+    border-radius: var(--dsw-radius-sm, 6px);
+    padding: 4px 10px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .topbar__btn:hover { background: var(--dsw-alias-button-floating-hover); color: var(--dsw-alias-label-primary); }
+
+  .doc { flex: 1 1 auto; overflow-y: auto; padding: 26px 32px 12px; }
+  .doc__inner { max-width: 760px; margin: 0 auto; }
+  h1 { font: var(--dsw-font-markdown-h1, 600 24px/1.45 var(--dsw-font-family)); margin: 4px 0 12px; color: var(--dsw-alias-label-primary); }
+  h2 { font: var(--dsw-font-markdown-h2, 600 18px/1.45 var(--dsw-font-family)); margin: 20px 0 8px; color: var(--dsw-alias-label-primary); }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--dsw-alias-label-secondary); font-size: 13px; }
+  .tertiary { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+  code {
+    font-family: var(--dsw-font-mono);
+    font-size: 12.5px;
+    padding: 1px 5px;
+    border-radius: var(--dsw-radius-xs, 3px);
+    background: var(--dsw-alias-markdown-inline-code);
+    color: var(--dsw-alias-label-primary);
+  }
+  .bubble {
+    margin: 14px 0;
+    padding: 14px 16px;
+    border-radius: var(--dsw-radius-md, 8px);
+    background: var(--dsw-specific-bubble);
+    border: 0.5px solid var(--dsw-alias-border-l1);
+    box-shadow: var(--dsw-shadow-lv1);
+  }
+  .quote {
+    border-left: 2px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 65%, transparent);
+    padding: 2px 0 2px 12px;
+    color: var(--dsw-alias-label-secondary);
+    font-size: 13.5px;
+  }
+  .codebox {
+    margin: 14px 0;
+    border-radius: var(--dsl-code-block-border-radius, 6px);
+    border: 0.5px solid var(--dsw-alias-border-l1);
+    overflow: hidden;
+  }
+  .codebox__banner {
+    padding: 6px 12px;
+    font-size: 11.5px;
+    color: var(--dsw-alias-label-secondary);
+    background: var(--dsw-alias-markdown-code-block-banner);
+    border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+    display: flex;
+    justify-content: space-between;
+  }
+  .codebox pre {
+    margin: 0;
+    padding: 12px 14px;
+    background: var(--dsw-alias-markdown-code-block);
+    font-family: var(--dsw-font-mono);
+    font-size: 12px;
+    line-height: 1.62;
+    color: var(--dsw-alias-label-primary);
+    overflow-x: auto;
+  }
+  .tok-k { color: var(--dsw-alias-json-tree-keyword); }
+  .tok-s { color: var(--dsw-alias-json-tree-string); }
+  .tok-n { color: var(--dsw-alias-json-tree-number); }
+  .tok-p { color: var(--dsw-alias-json-tree-property); }
+  .diff-add { display: block; background: var(--dsw-alias-code-diff-added); margin: 0 -14px; padding: 0 14px; }
+  .diff-del { display: block; background: var(--dsw-alias-code-diff-deleted); margin: 0 -14px; padding: 0 14px; }
+
+  .card {
+    margin: 14px 0;
+    padding: 12px 14px;
+    border-radius: var(--dsw-radius-md, 8px);
+    background: var(--dsw-alias-card-fill);
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    background: var(--dsw-alias-button-primary-fill);
+    color: var(--dsw-alias-label-primary-foreground);
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: var(--dsw-radius-xs, 3px);
+    font-size: 11px;
+  }
+  .badge--ok { background: var(--dsw-alias-state-success-tertiary); color: var(--dsw-alias-state-success-primary); }
+  .badge--warn { background: var(--dsw-alias-state-warn-tertiary); color: var(--dsw-alias-state-warn-label); }
+  .badge--err { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); color: var(--dsw-alias-state-error-primary); }
+
+  .composer {
+    flex: none;
+    margin: 0 auto 18px;
+    width: min(760px, calc(100% - 64px));
+    border-radius: var(--dsw-radius-lg, 10px);
+    padding: 12px 14px;
+    background: var(--dsw-specific-input-major);
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    box-shadow: var(--dsw-shadow-lv2);
+    color: var(--dsw-alias-label-tertiary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .composer__send {
+    padding: 5px 14px;
+    border-radius: var(--dsw-radius-sm, 6px);
+    font-size: 12px;
+    background: var(--dsw-alias-button-primary-fill);
+    color: var(--dsw-alias-label-primary-foreground);
+  }
+
+  /* Dialog overlay (intentionally starts with bg-layer-2 like real DSH so plugin's
+     [role="dialog"] rule overriding to --dsw-alias-bg-overlay is verified!) */
+  .dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: var(--dsw-alias-bg-mask-1);
+    display: grid;
+    place-items: center;
+  }
+  .dialog-backdrop[hidden] { display: none; }
+  .dialog-box {
+    width: 440px;
+    max-width: calc(100vw - 48px);
+    padding: 20px 22px;
+    border-radius: var(--dsw-radius-panel, 14px);
+    background-color: var(--dsw-alias-bg-layer-2);
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    box-shadow: var(--dsw-shadow-lv3);
+    color: var(--dsw-alias-label-primary);
+  }
+  .dialog-box h3 { margin: 0 0 8px; font-size: 16px; }
+  .dialog-box__foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+  /* Popover / account menu reading --dsw-menu-surface-fill + --dsw-menu-backdrop-filter */
+  .popover {
+    position: fixed;
+    left: 16px;
+    bottom: 62px;
+    z-index: 50;
+    width: 248px;
+    padding: 6px;
+    border-radius: var(--dsw-radius-md, 8px);
+    background-color: var(--dsw-menu-surface-fill);
+    backdrop-filter: var(--dsw-menu-backdrop-filter);
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    box-shadow: var(--dsw-shadow-lv3);
+    color: var(--dsw-alias-label-primary);
+  }
+  .popover[hidden] { display: none; }
+  .popover__head {
+    padding: 6px 10px;
+    border-radius: var(--dsw-radius-xs, 4px);
+    background: var(--dsw-alias-menu-group-header-fill);
+    font-size: 11.5px;
+    color: var(--dsw-alias-label-tertiary);
+    margin-bottom: 4px;
+  }
+  .popover__item {
+    padding: 7px 10px;
+    border-radius: var(--dsw-radius-xs, 4px);
+    font-size: 13px;
+    color: var(--dsw-alias-label-primary);
+    cursor: pointer;
+  }
+  .popover__item:hover { background: var(--dsw-alias-interactive-bg-hover); }
+
+  /* Preview-only floating switcher */
+  .switch {
+    position: fixed;
+    right: 14px;
+    bottom: 14px;
+    z-index: 30;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 5px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--dsw-alias-bg-overlay) 90%, transparent);
+    border: 0.5px solid var(--dsw-alias-border-l2);
+    box-shadow: var(--dsw-shadow-lv2);
+    font-size: 11.5px;
+  }
+  .switch[hidden] { display: none; }
+  .switch button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--dsw-alias-label-secondary);
+    font: inherit;
+    padding: 3px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .switch button[aria-pressed="true"] {
+    background: var(--dsw-alias-bg-layer-2);
+    color: var(--dsw-alias-brand-primary);
+  }
+  .switch em { width: 1px; background: var(--dsw-alias-border-l2); margin: 2px 2px; }
+</style>
+</head>
+<body>
+<div class="frame"><div class="root"><div class="host">
+  <div class="app">
+    <aside class="side">
+      <div class="side__scroll" data-sidebar-scrollport>
+        <div class="brand">
+          <div class="brand__mark" id="brand-mark"></div>
+          <div class="brand__name" id="brand-name"></div>
+        </div>
+        <div class="nav" data-active><i></i>新建对话</div>
+        <div class="nav"><i></i>工作区 · xgworkspace</div>
+        <div class="nav"><i></i>宋画清供 · 皮肤预览</div>
+        <div class="nav"><i></i>插件市场</div>
+      </div>
+      <div class="side__foot">
+        <button type="button" class="side__user" id="btn-open-popover" data-preview-trigger="popover">账户菜单</button>
+        <span class="side__note" id="side-foot">宋画清供</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar" data-window-drag="true">
+        <span id="crumb">xgworkspace · 宋画清供</span>
+        <div class="topbar__actions" data-conversation-header-corner>
+          <span id="meta">古绢昼卷</span>
+          <button type="button" class="topbar__btn" id="btn-open-dialog" data-preview-trigger="dialog">打开弹框</button>
+        </div>
+      </header>
+      <div class="doc">
+        <div class="doc__inner" id="doc"></div>
+      </div>
+      <div class="composer">
+        <span id="placeholder">展卷落笔于此…</span>
+        <span class="composer__send">发送</span>
+      </div>
+    </main>
+  </div>
+</div></div></div>
+
+<div class="dialog-backdrop" id="preview-dialog-backdrop" hidden>
+  <div class="dialog-box" id="preview-dialog" role="dialog" aria-modal="true" aria-label="设置与确认弹框" hidden>
+    <h3>画卷设置确认</h3>
+    <p class="muted">对话框必须保持近乎不透明的熟绢/暗绢材质，背景山水不得透字影响阅读。</p>
+    <p class="tertiary">检验项：<code>--dsw-alias-bg-overlay</code> + <code>backdrop-filter: none</code></p>
+    <div class="dialog-box__foot">
+      <button type="button" class="topbar__btn" id="btn-close-dialog">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="popover" id="preview-popover" role="menu" data-portal="popover" hidden>
+  <div class="popover__head">账户与外观</div>
+  <div class="popover__item" role="menuitem">通用设置</div>
+  <div class="popover__item" role="menuitem">切换浅色 / 深色</div>
+  <div class="popover__item" role="menuitem">退出登录</div>
+</div>
+
+<div class="switch" id="switch">
+  <button type="button" data-mode="default">原皮肤</button>
+  <button type="button" data-mode="song">宋画</button>
+  <em></em>
+  <button type="button" data-school="qinglv">青绿</button>
+  <button type="button" data-school="jubei">巨碑</button>
+  <button type="button" data-school="bianjiao">边角</button>
+  <button type="button" data-school="xuejing">雪景</button>
+  <em></em>
+  <button type="button" data-mood="clear">晴</button>
+  <button type="button" data-mood="cloud">云</button>
+  <button type="button" data-mood="wet">雨</button>
+  <button type="button" data-mood="snow">雪</button>
+  <em></em>
+  <button type="button" data-tone="light">浅色</button>
+  <button type="button" data-tone="dark">深色</button>
+</div>
+
+<script>
+  window.__ModuleLoader__ = { load(def) { window.__SONG_DEF__ = def } }
+</script>
+<script src="/plugins/dsh-song-landscape/client"></script>
+<script>
+(function () {
+  const params = new URLSearchParams(location.search)
+  const STORE_PREFIX = 'dsh-song-landscape'
+
+  // Optional conflict simulation BEFORE plugin boots (for Gate 1 / probe-qa)
+  if (params.get('conflict') === 'ink') {
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith(STORE_PREFIX + ':')) localStorage.removeItem(k)
+      }
+    } catch {}
+    document.documentElement.dataset.inkSkin = 'ink'
+    const fakeInk = document.createElement('div')
+    fakeInk.id = 'dsh-ink-scene'
+    document.documentElement.appendChild(fakeInk)
+  } else {
+    // Seed localStorage from query params so boot state is deterministic
+    try {
+      if (params.get('mode')) localStorage.setItem(`${STORE_PREFIX}:mode`, params.get('mode'))
+      if (params.get('school')) localStorage.setItem(`${STORE_PREFIX}:school`, params.get('school'))
+      if (params.get('motion')) localStorage.setItem(`${STORE_PREFIX}:motion`, params.get('motion'))
+      if (params.get('mood') || params.get('atmosphereMode')) {
+        const prev = JSON.parse(localStorage.getItem(`${STORE_PREFIX}:atmosphere`) || '{}')
+        const next = {
+          mode: params.get('atmosphereMode') || (params.get('mood') ? 'manual' : prev.mode || 'manual'),
+          mood: params.get('mood') || prev.mood || 'clear',
+          city: params.get('city') ?? prev.city ?? '',
+        }
+        localStorage.setItem(`${STORE_PREFIX}:atmosphere`, JSON.stringify(next))
+      }
+      const chromeKeys = ['mounting', 'colophon', 'brandSeal', 'bodySerif']
+      if (chromeKeys.some((k) => params.has(k))) {
+        const prev = JSON.parse(localStorage.getItem(`${STORE_PREFIX}:chrome`) || '{}')
+        for (const k of chromeKeys) {
+          if (params.has(k)) prev[k] = params.get(k) !== 'off' && params.get(k) !== '0' && params.get(k) !== 'false'
+        }
+        localStorage.setItem(`${STORE_PREFIX}:chrome`, JSON.stringify(prev))
+      }
+    } catch {}
+  }
+
+  if (params.get('hud') === '0') document.getElementById('switch').hidden = true
+
+  /* ---- Factory DSH default light/dark baseline tokens ---- */
+  const FACTORY_TOKENS = {
+    light: {
+      '--dsw-alias-bg-base': '#ffffff',
+      '--dsw-alias-bg-layer-1': '#f7f8fa',
+      '--dsw-alias-bg-layer-2': '#f2f3f5',
+      '--dsw-alias-bg-layer-3': '#ebedf0',
+      '--dsw-alias-bg-overlay': '#ffffff',
+      '--dsw-alias-bg-mask-1': 'rgba(0,0,0,0.45)',
+      '--dsw-alias-border-l1': 'rgba(0,0,0,0.08)',
+      '--dsw-alias-border-l2': 'rgba(0,0,0,0.14)',
+      '--dsw-alias-border-l3': 'rgba(0,0,0,0.22)',
+      '--dsw-alias-label-primary': '#1f2329',
+      '--dsw-alias-label-secondary': '#4e5969',
+      '--dsw-alias-label-tertiary': '#86909c',
+      '--dsw-alias-label-primary-foreground': '#ffffff',
+      '--dsw-alias-brand-primary': '#4d6bfe',
+      '--dsw-alias-button-primary-fill': '#4d6bfe',
+      '--dsw-alias-button-floating-fill': '#ffffff',
+      '--dsw-alias-button-floating-hover': '#f2f3f5',
+      '--dsw-alias-card-fill': '#ffffff',
+      '--dsw-alias-menu-group-header-fill': '#f5f6f7',
+      '--dsw-menu-surface-fill': 'rgba(252,253,254,0.92)',
+      '--dsw-menu-backdrop-filter': 'blur(16px)',
+      '--dsw-alias-interactive-bg-hover': 'rgba(0,0,0,0.05)',
+      '--dsw-specific-sidebar-fill': '#f7f8fa',
+      '--dsw-specific-sidebar-glass-fill': '#ffffff',
+      '--dsw-specific-sidebar-glass-hover': '#f2f3f5',
+      '--dsw-specific-sidebar-nav-item-active': 'rgba(0,0,0,0.06)',
+      '--dsw-specific-sidebar-nav-item-active-accent': '#4d6bfe',
+      '--dsw-specific-bubble': '#f7f8fa',
+      '--dsw-specific-input-major': '#ffffff',
+      '--dsw-alias-markdown-code-block': '#f7f8fa',
+      '--dsw-alias-markdown-code-block-banner': '#eff1f5',
+      '--dsw-alias-markdown-inline-code': 'rgba(0,0,0,0.06)',
+      '--dsw-alias-code-diff-added': 'rgba(46,160,67,0.15)',
+      '--dsw-alias-code-diff-deleted': 'rgba(248,81,73,0.15)',
+      '--dsw-alias-state-idle-primary': '#86909c',
+      '--dsw-alias-state-success-primary': '#1e8e3e',
+      '--dsw-alias-state-success-tertiary': 'rgba(30,142,62,0.14)',
+      '--dsw-alias-state-warn-label': '#b06000',
+      '--dsw-alias-state-warn-tertiary': 'rgba(176,96,0,0.14)',
+      '--dsw-alias-state-error-primary': '#d93025',
+      '--dsw-alias-json-tree-keyword': '#1f4a8c',
+      '--dsw-alias-json-tree-string': '#1e7e34',
+      '--dsw-alias-json-tree-number': '#b06000',
+      '--dsw-alias-json-tree-property': '#8c2f1c',
+      '--dsw-shadow-lv1': '0 1px 2px rgba(0,0,0,0.06)',
+      '--dsw-shadow-lv2': '0 4px 14px rgba(0,0,0,0.10)',
+      '--dsw-shadow-lv3': '0 12px 32px rgba(0,0,0,0.14)',
+    },
+    dark: {
+      '--dsw-alias-bg-base': '#121417',
+      '--dsw-alias-bg-layer-1': '#1a1d22',
+      '--dsw-alias-bg-layer-2': '#22262c',
+      '--dsw-alias-bg-layer-3': '#2a2f36',
+      '--dsw-alias-bg-overlay': '#1e2228',
+      '--dsw-alias-bg-mask-1': 'rgba(0,0,0,0.6)',
+      '--dsw-alias-border-l1': 'rgba(255,255,255,0.09)',
+      '--dsw-alias-border-l2': 'rgba(255,255,255,0.15)',
+      '--dsw-alias-border-l3': 'rgba(255,255,255,0.24)',
+      '--dsw-alias-label-primary': '#f2f3f5',
+      '--dsw-alias-label-secondary': '#c5c8ce',
+      '--dsw-alias-label-tertiary': '#8a9099',
+      '--dsw-alias-label-primary-foreground': '#0e1013',
+      '--dsw-alias-brand-primary': '#6e8bff',
+      '--dsw-alias-button-primary-fill': '#6e8bff',
+      '--dsw-alias-button-floating-fill': '#22262c',
+      '--dsw-alias-button-floating-hover': '#2b3038',
+      '--dsw-alias-card-fill': '#1b1f25',
+      '--dsw-alias-menu-group-header-fill': '#252a31',
+      '--dsw-menu-surface-fill': 'rgba(30,34,40,0.94)',
+      '--dsw-menu-backdrop-filter': 'blur(16px)',
+      '--dsw-alias-interactive-bg-hover': 'rgba(255,255,255,0.08)',
+      '--dsw-specific-sidebar-fill': '#16191e',
+      '--dsw-specific-sidebar-glass-fill': '#20242b',
+      '--dsw-specific-sidebar-glass-hover': '#2a2f38',
+      '--dsw-specific-sidebar-nav-item-active': 'rgba(255,255,255,0.08)',
+      '--dsw-specific-sidebar-nav-item-active-accent': '#6e8bff',
+      '--dsw-specific-bubble': '#1b1f25',
+      '--dsw-specific-input-major': '#1e2228',
+      '--dsw-alias-markdown-code-block': '#171a20',
+      '--dsw-alias-markdown-code-block-banner': '#1f232b',
+      '--dsw-alias-markdown-inline-code': 'rgba(255,255,255,0.09)',
+      '--dsw-alias-code-diff-added': 'rgba(46,160,67,0.22)',
+      '--dsw-alias-code-diff-deleted': 'rgba(248,81,73,0.22)',
+      '--dsw-alias-state-idle-primary': '#8a9099',
+      '--dsw-alias-state-success-primary': '#57c278',
+      '--dsw-alias-state-success-tertiary': 'rgba(87,194,120,0.18)',
+      '--dsw-alias-state-warn-label': '#e6b450',
+      '--dsw-alias-state-warn-tertiary': 'rgba(230,180,80,0.18)',
+      '--dsw-alias-state-error-primary': '#f2746b',
+      '--dsw-alias-json-tree-keyword': '#8fb6e8',
+      '--dsw-alias-json-tree-string': '#7ec2a2',
+      '--dsw-alias-json-tree-number': '#dfb874',
+      '--dsw-alias-json-tree-property': '#e38a78',
+      '--dsw-shadow-lv1': '0 1px 3px rgba(0,0,0,0.36)',
+      '--dsw-shadow-lv2': '0 4px 16px rgba(0,0,0,0.45)',
+      '--dsw-shadow-lv3': '0 12px 36px rgba(0,0,0,0.58)',
+    },
+  }
+
+  /* ---- Minimal React stand-in ---- */
+  const hookStore = new Map()
+  let currentSlotKey = 'root'
+  let hookIdx = 0
+  const cleanups = []
+
+  function slotHooks() {
+    let arr = hookStore.get(currentSlotKey)
+    if (!arr) { arr = []; hookStore.set(currentSlotKey, arr) }
+    return arr
+  }
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    useState(initial) {
+      const arr = slotHooks()
+      const i = hookIdx++
+      if (!(i in arr)) arr[i] = typeof initial === 'function' ? initial() : initial
+      return [arr[i], (next) => {
+        const val = typeof next === 'function' ? next(arr[i]) : next
+        if (Object.is(val, arr[i])) return
+        arr[i] = val
+        paintChrome()
+      }]
+    },
+    useEffect(fn, deps) {
+      const arr = slotHooks()
+      const i = hookIdx++
+      const prev = arr[i]
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, k) => !Object.is(d, prev.deps[k]))
+      if (changed) {
+        if (typeof prev?.cleanup === 'function') prev.cleanup()
+        const cleanup = fn()
+        arr[i] = { deps, cleanup }
+        if (typeof cleanup === 'function') cleanups.push(cleanup)
+      }
+    },
+    useRef(initial) {
+      const arr = slotHooks()
+      const i = hookIdx++
+      if (!(i in arr)) arr[i] = { current: initial }
+      return arr[i]
+    },
+    useMemo(fn) { return fn() },
+    useCallback(fn) { return fn },
+    Fragment: ({ children }) => children,
+  }
+
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  function renderNode(node) {
+    if (node == null || node === false || node === true) return document.createTextNode('')
+    if (typeof node === 'string' || typeof node === 'number') return document.createTextNode(String(node))
+    if (Array.isArray(node)) {
+      const f = document.createDocumentFragment()
+      for (const c of node.flat(Infinity)) f.append(renderNode(c))
+      return f
+    }
+    if (typeof node.type === 'function') return renderNode(node.type({ ...node.props, children: node.children }))
+    const el = node.type === 'svg' || node.type === 'path' || node.type === 'circle'
+      ? document.createElementNS(SVG_NS, node.type)
+      : document.createElement(node.type)
+    for (const [k, v] of Object.entries(node.props || {})) {
+      if (k === 'children' || k === 'key' || v == null) continue
+      if (k === 'style' && typeof v === 'object') Object.assign(el.style, v)
+      else if (k === 'className') el.setAttribute('class', String(v))
+      else if (k.startsWith('on') && typeof v === 'function') {
+        const ev = k === 'onChange' && el.tagName === 'INPUT' ? 'input' : k.slice(2).toLowerCase()
+        el.addEventListener(ev, v)
+      } else if (typeof v === 'boolean' && /^(disabled|checked|readOnly|hidden)$/.test(k)) {
+        el[k] = v
+      } else if (v !== false) {
+        el.setAttribute(k, v === true ? '' : String(v))
+      }
+    }
+    for (const c of (node.children || []).flat(Infinity)) el.append(renderNode(c))
+    return el
+  }
+
+  /* ---- Mock DSH theme & slots ---- */
+  const layers = new Map()
+  const themeHandlers = new Set()
+  const registered = []
+  let scheme = (params.get('tone') || params.get('scheme')) === 'dark' ? 'dark' : 'light'
+  let skin = null
+
+  function composeTokens() {
+    const out = { ...FACTORY_TOKENS[scheme] }
+    for (const pairs of layers.values()) {
+      for (const [tok, pair] of Object.entries(pairs)) {
+        out[tok] = pair[scheme] ?? pair.light
+      }
+    }
+    return out
+  }
+
+  let appliedKeys = []
+  function publish() {
+    const toks = composeTokens()
+    for (const k of appliedKeys) document.body.style.removeProperty(k)
+    appliedKeys = Object.keys(toks)
+    for (const [k, v] of Object.entries(toks)) document.body.style.setProperty(k, v)
+    document.documentElement.style.colorScheme = scheme
+    document.body.toggleAttribute('data-ds-dark-theme', scheme === 'dark')
+    for (const fn of themeHandlers) fn()
+    paintChrome()
+  }
+
+  const theme = {
+    register: () => () => {},
+    overrideTokens(source, pairs) {
+      layers.set(source, pairs)
+      publish()
+      return () => { layers.delete(source); publish() }
+    },
+    getTheme: () => ({
+      preference: scheme,
+      fontSizes: {},
+      fontFamilies: {},
+      active: { id: scheme, colorScheme: scheme, tokens: composeTokens() },
+      themes: [],
+      revision: 0,
+    }),
+    on: () => {},
+  }
+
+  const ctx = {
+    theme,
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    },
+    on(ev, fn) { if (ev === 'theme/change') themeHandlers.add(fn) },
+    slots: {
+      inject(key, cb) { cb() },
+      register(options, Component) {
+        const entry = { options, Component }
+        registered.push(entry)
+        return () => {
+          const i = registered.indexOf(entry)
+          if (i >= 0) registered.splice(i, 1)
+          paintChrome()
+        }
+      },
+    },
+    logger: console,
+  }
+
+  const SCHOOL_COPY = {
+    qinglv: { title: '千里青绿 · 别苑春山图', sub: '宋代佚名画家笔下的春山分列两岸，中间一带烟水留给正文。' },
+    jubei: { title: '溪山巨碑 · 夏山图', sub: '取传屈鼎《夏山图》局部，镜像后的主峰落在画面右侧。' },
+    bianjiao: { title: '寒江边角 · 春郊回雁图', sub: '马麟画中的行人沿右下江岸漫步，远山淡入绢色。' },
+    xuejing: { title: '雪麓寒林 · 溪山雪意图', sub: '取传刘松年画卷中的雪岸、老松与屋舍，向上延展冬日天空。' },
+  }
+
+  // Publish baseline factory tokens first so initial render is never unstyled
+  publish()
+
+  const mod = window.__SONG_DEF__.factory((name) => {
+    if (name === 'react') return React
+    throw new Error('unexpected require: ' + name)
+  })
+  mod.apply(ctx)
+
+  skin = mod.__art?.skin || null
+  window.__SONG__ = mod.__art
+
+  function openDialog(on) {
+    document.getElementById('preview-dialog-backdrop').hidden = !on
+    document.getElementById('preview-dialog').hidden = !on
+  }
+  function openPopover(on) {
+    document.getElementById('preview-popover').hidden = !on
+  }
+  document.getElementById('btn-open-dialog').addEventListener('click', () => openDialog(document.getElementById('preview-dialog').hidden))
+  document.getElementById('btn-close-dialog').addEventListener('click', () => openDialog(false))
+  document.getElementById('btn-open-popover').addEventListener('click', () => openPopover(document.getElementById('preview-popover').hidden))
+
+  const overlayParam = params.get('overlay')
+  if (overlayParam === 'dialog' || overlayParam === 'both') openDialog(true)
+  if (overlayParam === 'popover' || overlayParam === 'both') openPopover(true)
+
+  function paintChrome() {
+    if (!skin) return
+    const st = skin.state ? skin.state() : { mode: 'song', school: 'qinglv', tone: scheme, atmosphere: { mood: 'clear' } }
+    const isSong = st.mode === 'song'
+    const sc = SCHOOL_COPY[st.school] || SCHOOL_COPY.qinglv
+
+    document.getElementById('crumb').textContent = isSong ? `xgworkspace · ${sc.title.split(' · ')[0]}` : 'xgworkspace'
+    document.getElementById('meta').textContent = isSong
+      ? (st.tone === 'dark' ? '靛墨夜山 · 泥金暗绢' : '古绢昼卷 · 缃色熟绢')
+      : 'DSH 原皮肤'
+    document.getElementById('side-foot').textContent = isSong ? (st.atmosphere?.mood || 'clear') : 'default'
+
+    document.getElementById('doc').innerHTML = `
+      <h1>${isSong ? sc.title : 'DSH 原皮肤 · 出厂外观'}</h1>
+      <p class="muted">${isSong ? sc.sub : '未启用宋画皮肤，所有令牌、画布与品牌位均已完整归还宿主。'}</p>
+      <div class="bubble">
+        <p>正文落于中央 <code>x: 24%–76%</code> 烟岚气口之上，经宿主四层 <code>--dsw-alias-bg-base</code> 合成后始终保持高对比度与低纹理方差。</p>
+        <div class="quote">「远观其势，近取其质；山水退于画底，正文朗然如刻。」</div>
+      </div>
+      <h2>双主色语义与代码可读性</h2>
+      <div class="codebox">
+        <div class="codebox__banner"><span>art/bake-manifest.json</span><span class="tertiary">2048×1152 WebP</span></div>
+        <pre><span class="tok-k">const</span> <span class="tok-p">palette</span> = { <span class="tok-p">primary</span>: <span class="tok-s">"#2B5B6C"</span>, <span class="tok-p">seal</span>: <span class="tok-s">"#A63429"</span>, <span class="tok-p">layers</span>: <span class="tok-n">4</span> }
+<span class="diff-add">+ compositeAlpha = 1 - (1 - 0.14) ** 4  // 0.453 (Light silk veil)</span>
+<span class="diff-del">- filter: url(#feTurbulence)          // removed: 0 runtime filters</span></pre>
+      </div>
+      <div class="card">
+        <span class="pill">石青主色 CTA</span>
+        <span class="badge badge--ok">石绿 · 已就绪</span>
+        <span class="badge badge--warn">赭石 · 注意</span>
+        <span class="badge badge--err">朱砂 · 告警</span>
+        <span class="tertiary">四层复合透明度校验通过</span>
+      </div>`
+
+    // Render sidebar brand slots (lowest priority wins, mirroring real DSH single slot)
+    for (const [slotName, hostId, fallbackHtml] of [
+      ['sidebar.brand.mark', 'brand-mark', '<div class="brand__default-mark">DS</div>'],
+      ['sidebar.brand.name', 'brand-name', '<span class="brand__default-name">DeepSeek Harness</span>'],
+    ]) {
+      const host = document.getElementById(hostId)
+      const candidates = registered.filter((r) => r.options.name === slotName)
+      candidates.sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))
+      const winner = candidates[0]
+      if (!winner) {
+        host.innerHTML = fallbackHtml
+      } else {
+        currentSlotKey = slotName
+        hookIdx = 0
+        host.replaceChildren(renderNode(winner.Component(slotName === 'sidebar.brand.mark' ? { size: 24 } : {})))
+      }
+    }
+
+    document.querySelectorAll('#switch button').forEach((btn) => {
+      const active = btn.dataset.mode
+        ? btn.dataset.mode === st.mode
+        : btn.dataset.school
+          ? btn.dataset.school === st.school
+          : btn.dataset.mood
+            ? btn.dataset.mood === (st.atmosphere?.mood || 'clear')
+            : btn.dataset.tone
+              ? btn.dataset.tone === st.tone
+              : false
+      btn.setAttribute('aria-pressed', String(active))
+    })
+  }
+
+  if (skin?.subscribe) skin.subscribe(paintChrome)
+
+  document.querySelectorAll('#switch button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.mode && skin?.setMode) skin.setMode(btn.dataset.mode)
+      else if (btn.dataset.school && skin?.setSchool) skin.setSchool(btn.dataset.school)
+      else if (btn.dataset.mood && skin?.setAtmosphere) skin.setAtmosphere({ mode: 'manual', mood: btn.dataset.mood })
+      else if (btn.dataset.tone) { scheme = btn.dataset.tone; publish() }
+    })
+  })
+
+  window.__PREVIEW__ = {
+    openDialog,
+    openPopover,
+    setTone(next) { scheme = next === 'dark' ? 'dark' : 'light'; publish() },
+    setState(patch = {}) {
+      if (patch.mode && skin?.setMode) skin.setMode(patch.mode)
+      if (patch.school && skin?.setSchool) skin.setSchool(patch.school)
+      if (patch.motion !== undefined && skin?.setMotion) skin.setMotion(patch.motion)
+      if (patch.atmosphere && skin?.setAtmosphere) skin.setAtmosphere(patch.atmosphere)
+      if (patch.chrome && skin?.setChrome) skin.setChrome(patch.chrome)
+      if (patch.tone) { scheme = patch.tone === 'dark' ? 'dark' : 'light'; publish() }
+      paintChrome()
+    },
+    getSkin: () => skin,
+  }
+
+  paintChrome()
+
+  // Wait for active background WebP decode (if in song mode) before flagging __READY__
+  async function waitActiveImage() {
+    const scene = document.getElementById('dsh-song-scene')
+    if (!scene) return
+    const art = scene.querySelector('.song-art[data-active="1"]') || scene.querySelector('.song-art[data-role="a"]') || scene.querySelector('.song-art')
+    const bg = art ? getComputedStyle(art).backgroundImage : ''
+    const m = /url\("?([^")]+)"?\)/.exec(bg)
+    if (!m || !m[1] || m[1].startsWith('data:')) return
+    await new Promise((done) => {
+      const img = new Image()
+      const t = setTimeout(done, 3000)
+      img.onload = img.onerror = () => { clearTimeout(t); done() }
+      img.src = m[1]
+    })
+  }
+
+  waitActiveImage().then(() => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => { window.__READY__ = true })
+    })
+  })
+})()
+</script>
+</body>
+</html>

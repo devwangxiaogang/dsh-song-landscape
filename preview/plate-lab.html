@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Song Plate Lab · 底图与四层叠加体检台</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: "Segoe UI", "PingFang SC", system-ui, sans-serif; background: #14181c; color: #e8e2d5; }
+  .bar {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 8px 14px;
+    background: rgba(18, 22, 27, 0.92);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 12px;
+  }
+  .bar select, .bar button, .bar label {
+    background: #222931; color: #ede5d4; border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 4px; padding: 3px 8px; font: inherit; cursor: pointer;
+  }
+  .bar label { display: inline-flex; align-items: center; gap: 5px; background: transparent; border-color: transparent; }
+  .metrics {
+    margin-left: auto;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    font-family: Consolas, ui-monospace, monospace; font-size: 11.5px;
+  }
+  .chip { padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.08); }
+  .chip--pass { background: rgba(54, 107, 84, 0.35); color: #9ce0be; }
+  .chip--fail { background: rgba(166, 52, 41, 0.45); color: #ffb3aa; }
+
+  .stage-wrap {
+    position: fixed; inset: 46px 0 0 0;
+    display: grid; place-items: center;
+    padding: 16px;
+    overflow: auto;
+  }
+  .viewport {
+    position: relative;
+    width: min(100%, calc((100vh - 78px) * 16 / 9));
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+    background: #000;
+  }
+  .viewport img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+
+  /* Exact 4-layer DSH bg-base simulation */
+  .veil-stack { position: absolute; inset: 0; pointer-events: none; }
+  .veil-stack > div { position: absolute; inset: 0; }
+  .viewport[data-veil="off"] .veil-stack { display: none; }
+
+  /* Safe-zone corridor box: x:24-76%, y:10-86% */
+  .safe-box {
+    position: absolute;
+    left: 24%; width: 52%; top: 10%; height: 76%;
+    border: 1.5px dashed rgba(102, 170, 187, 0.85);
+    pointer-events: none;
+  }
+  .safe-box::after {
+    content: "UI SAFE ZONE (x: 24%–76%, y: 10%–86%)";
+    position: absolute; top: 4px; left: 6px;
+    font: 600 10px/1 Consolas, monospace;
+    color: #66aabb;
+    background: rgba(16, 22, 27, 0.72);
+    padding: 2px 5px;
+    border-radius: 3px;
+  }
+  .viewport[data-box="off"] .safe-box { display: none; }
+
+  /* Live WCAG sample text blocks inside safe zone */
+  .wcag-sample {
+    position: absolute;
+    left: 27%; width: 46%; top: 18%;
+    pointer-events: none;
+    font-family: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "SimSun", serif;
+  }
+  .wcag-sample h1 { font-size: 24px; margin: 0 0 8px; font-weight: 500; }
+  .wcag-sample p { font-size: 14px; line-height: 1.75; margin: 0 0 8px; }
+  .wcag-sample .sec { font-size: 13px; }
+  .wcag-sample .ter { font-size: 12px; }
+  .wcag-sample .swatches { display: flex; gap: 10px; margin-top: 10px; font-size: 12px; font-weight: 600; }
+  .viewport[data-text="off"] .wcag-sample { display: none; }
+
+  /* 2x2 compare grid */
+  .grid2x2 {
+    position: absolute; inset: 0;
+    display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr;
+    gap: 2px; background: #000;
+  }
+  .grid2x2[hidden] { display: none; }
+  .cell { position: relative; overflow: hidden; }
+  .cell img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .cell .tag {
+    position: absolute; left: 8px; top: 8px; z-index: 3;
+    padding: 2px 7px; border-radius: 4px; font-size: 11px;
+    background: rgba(16, 22, 27, 0.78); color: #ede5d4;
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <select id="sel-school"></select>
+  <select id="sel-mood"></select>
+  <select id="sel-tone">
+    <option value="light">Light · 古绢昼卷</option>
+    <option value="dark">Dark · 靛墨夜山</option>
+  </select>
+  <select id="sel-view">
+    <option value="baked-veil">Baked WebP + 4-Layer Veil</option>
+    <option value="baked-raw">Baked WebP (Raw)</option>
+    <option value="master">Raw Masterplate (refs/song)</option>
+    <option value="mask">Depth Mask (art/masks)</option>
+    <option value="split">2×2 Compare</option>
+  </select>
+  <label><input type="checkbox" id="chk-box" checked> Safe-Zone</label>
+  <label><input type="checkbox" id="chk-text" checked> WCAG Sample</label>
+  <div class="metrics" id="metrics">Loading…</div>
+</header>
+
+<main class="stage-wrap">
+  <div class="viewport" id="viewport" data-veil="on" data-box="on" data-text="on">
+    <img id="main-img" alt="plate">
+    <div class="veil-stack" id="veil-stack"><div></div><div></div><div></div><div></div></div>
+    <div class="safe-box"></div>
+    <div class="wcag-sample" id="wcag-sample">
+      <h1>溪山清远 · 正文可读性实时校验</h1>
+      <p>正文墨色落于中央烟岚气口，经四层半透明底色叠加后保持高对比度与低纹理波动，久读不累眼。</p>
+      <p class="sec">次级墨色说明文字 · Secondary body copy &amp; markdown quote legibility check.</p>
+      <p class="ter">辅助注记 · Tertiary caption &amp; metadata contrast check (&gt;= 4.5:1).</p>
+      <div class="swatches">
+        <span id="sw-azurite">石青 Primary</span>
+        <span id="sw-malachite">石绿 Success</span>
+        <span id="sw-ochre">赭石 Warn</span>
+        <span id="sw-cinnabar">朱砂 Seal/Error</span>
+      </div>
+    </div>
+
+    <div class="grid2x2" id="grid2x2" hidden>
+      <div class="cell"><span class="tag">1. Raw Masterplate</span><img id="g-raw" alt="raw"></div>
+      <div class="cell"><span class="tag">2. Depth Mask</span><img id="g-mask" alt="mask"></div>
+      <div class="cell"><span class="tag">3. Baked WebP</span><img id="g-baked" alt="baked"></div>
+      <div class="cell">
+        <span class="tag">4. Baked + 4-Layer DSH Veil</span>
+        <img id="g-comp" alt="comp">
+        <div class="veil-stack" id="g-veil"><div></div><div></div><div></div><div></div></div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script type="module">
+import {
+  SCHOOLS, SCHOOL_ORDER, MOOD_ORDER, MOOD_META,
+  SHELL_VEIL, SAFE_ZONE, SAFE_ZONE_TARGETS, assetFileName,
+} from '../art/schools.mjs'
+
+const params = new URLSearchParams(location.search)
+const selSchool = document.getElementById('sel-school')
+const selMood = document.getElementById('sel-mood')
+const selTone = document.getElementById('sel-tone')
+const selView = document.getElementById('sel-view')
+const chkBox = document.getElementById('chk-box')
+const chkText = document.getElementById('chk-text')
+const viewport = document.getElementById('viewport')
+const mainImg = document.getElementById('main-img')
+const grid2x2 = document.getElementById('grid2x2')
+const metricsEl = document.getElementById('metrics')
+
+for (const id of SCHOOL_ORDER) {
+  const opt = document.createElement('option')
+  opt.value = id
+  opt.textContent = `${SCHOOLS[id].title} (${id})`
+  selSchool.append(opt)
+}
+for (const m of MOOD_ORDER) {
+  const opt = document.createElement('option')
+  opt.value = m
+  opt.textContent = `${MOOD_META[m].label} · ${m}`
+  selMood.append(opt)
+}
+
+if (SCHOOLS[params.get('school')]) selSchool.value = params.get('school')
+if (MOOD_ORDER.includes(params.get('mood'))) selMood.value = params.get('mood')
+if (params.get('tone') === 'dark') selTone.value = 'dark'
+if (params.get('view')) selView.value = params.get('view')
+
+let manifest = null
+try {
+  const res = await fetch('/art/bake-manifest.json')
+  if (res.ok) manifest = await res.json()
+} catch {}
+
+const SRGB_TO_LIN = new Float32Array(256)
+for (let i = 0; i < 256; i += 1) {
+  const c = i / 255
+  SRGB_TO_LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+}
+const relLum = (r, g, b) => 0.2126 * SRGB_TO_LIN[Math.round(r)] + 0.7152 * SRGB_TO_LIN[Math.round(g)] + 0.0722 * SRGB_TO_LIN[Math.round(b)]
+const yToL = (Y) => (Y > 0.008856 ? 116 * Math.cbrt(Y) - 16 : 903.3 * Y)
+const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+
+function applyVeilColors(tone) {
+  const v = SHELL_VEIL[tone]
+  const bg = `rgba(${v.rgb[0]}, ${v.rgb[1]}, ${v.rgb[2]}, ${v.alphaPerLayer})`
+  for (const el of document.querySelectorAll('#veil-stack > div, #g-veil > div')) el.style.background = bg
+
+  const sample = document.getElementById('wcag-sample')
+  if (tone === 'dark') {
+    sample.style.color = '#EDE5D4'
+    sample.querySelector('.sec').style.color = '#C0B8A6'
+    sample.querySelector('.ter').style.color = '#989284'
+    document.getElementById('sw-azurite').style.color = '#66AABB'
+    document.getElementById('sw-malachite').style.color = '#6EB090'
+    document.getElementById('sw-ochre').style.color = '#D2AA62'
+    document.getElementById('sw-cinnabar').style.color = '#DA6A56'
+  } else {
+    sample.style.color = '#201E1B'
+    sample.querySelector('.sec').style.color = '#48433A'
+    sample.querySelector('.ter').style.color = '#635A4C'
+    document.getElementById('sw-azurite').style.color = '#2B5B6C'
+    document.getElementById('sw-malachite').style.color = '#366B54'
+    document.getElementById('sw-ochre').style.color = '#7E5018'
+    document.getElementById('sw-cinnabar').style.color = '#A63429'
+  }
+}
+
+async function analyzeBaked(url, schoolId, mood, tone) {
+  const img = await new Promise((ok, fail) => {
+    const el = new Image()
+    el.crossOrigin = 'anonymous'
+    el.onload = () => ok(el)
+    el.onerror = () => fail(new Error(`failed to load ${url}`))
+    el.src = url
+  })
+  const c = document.createElement('canvas')
+  c.width = 512
+  c.height = 288
+  const ctx = c.getContext('2d', { willReadFrequently: true })
+  ctx.drawImage(img, 0, 0, 512, 288)
+  const d = ctx.getImageData(0, 0, 512, 288).data
+
+  const v = SHELL_VEIL[tone]
+  const A4 = v.compositeAlpha
+  const invA = 1 - A4
+  const [vr, vg, vb] = v.rgb
+  const x0 = Math.round(SAFE_ZONE.x0 * 512)
+  const x1 = Math.round(SAFE_ZONE.x1 * 512)
+  const y0 = Math.round(SAFE_ZONE.y0 * 288)
+  const y1 = Math.round(SAFE_ZONE.y1 * 288)
+
+  const ls = []
+  const ys = []
+  const yps = []
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      const i = (y * 512 + x) * 4
+      const r = vr * A4 + d[i] * invA
+      const g = vg * A4 + d[i + 1] * invA
+      const b = vb * A4 + d[i + 2] * invA
+      const Y = relLum(r, g, b)
+      ys.push(Y)
+      ls.push(yToL(Y))
+      yps.push(0.299 * r + 0.587 * g + 0.114 * b)
+    }
+  }
+  const n = ls.length || 1
+  const meanL = ls.reduce((a, b) => a + b, 0) / n
+  const meanYp = yps.reduce((a, b) => a + b, 0) / n
+  const sigmaL = Math.sqrt(ls.reduce((a, b) => a + (b - meanL) ** 2, 0) / n)
+  const sigmaY = Math.sqrt(yps.reduce((a, b) => a + (b - meanYp) ** 2, 0) / n)
+  ys.sort((a, b) => a - b)
+  const worstY = tone === 'light' ? ys[Math.floor(n * 0.08)] : ys[Math.floor(n * 0.92)]
+  const priY = tone === 'light' ? relLum(32, 30, 27) : relLum(237, 229, 212)
+  const terY = tone === 'light' ? relLum(99, 90, 76) : relLum(152, 146, 132)
+  const wcagPri = contrast(priY, worstY)
+  const wcagTer = contrast(terY, worstY)
+
+  const isSnow = mood === 'snow' || SCHOOLS[schoolId].grade.snowLightDefault
+  const lPass = tone === 'dark' ? meanL <= 12.0 : isSnow ? meanL >= 85.0 : meanL >= 88.0
+  const sPass = sigmaL <= 5.5 && sigmaY <= 14.0
+  const cPass = wcagPri >= 7.0 && wcagTer >= 4.5
+
+  const result = {
+    school: schoolId, mood, tone,
+    meanL: +meanL.toFixed(2),
+    sigmaL: +sigmaL.toFixed(2),
+    sigmaY: +sigmaY.toFixed(2),
+    wcagPri: +wcagPri.toFixed(2),
+    wcagTer: +wcagTer.toFixed(2),
+    lPass, sPass, cPass,
+    pass: lPass && sPass && cPass,
+  }
+  window.__LAB_METRICS__ = result
+  return result
+}
+
+async function update() {
+  const schoolId = selSchool.value
+  const mood = selMood.value
+  const tone = selTone.value
+  const view = selView.value
+  const school = SCHOOLS[schoolId]
+  const file = assetFileName(schoolId, mood, tone)
+  const bakedUrl = `/plugins/dsh-song-landscape/assets/${file}`
+  const rawUrl = `/${school.rawFile}`
+  const maskUrl = `/${school.maskFile}`
+
+  applyVeilColors(tone)
+  viewport.dataset.box = chkBox.checked ? 'on' : 'off'
+  viewport.dataset.text = chkText.checked ? 'on' : 'off'
+
+  if (view === 'split') {
+    grid2x2.hidden = false
+    mainImg.style.display = 'none'
+    viewport.dataset.veil = 'off'
+    document.getElementById('g-raw').src = rawUrl
+    document.getElementById('g-mask').src = maskUrl
+    document.getElementById('g-baked').src = bakedUrl
+    document.getElementById('g-comp').src = bakedUrl
+  } else {
+    grid2x2.hidden = true
+    mainImg.style.display = 'block'
+    viewport.dataset.veil = view === 'baked-veil' ? 'on' : 'off'
+    mainImg.src = view === 'master' ? rawUrl : view === 'mask' ? maskUrl : bakedUrl
+  }
+
+  const info = manifest?.assets?.[file]
+  const sizeChip = info ? `<span class="chip ${info.kb <= 120 ? 'chip--pass' : 'chip--fail'}">${info.kb} KB q=${info.quality}</span>` : ''
+  try {
+    const m = await analyzeBaked(bakedUrl, schoolId, mood, tone)
+    metricsEl.innerHTML =
+      sizeChip +
+      `<span class="chip ${m.lPass ? 'chip--pass' : 'chip--fail'}">L* ${m.meanL}</span>` +
+      `<span class="chip ${m.sPass ? 'chip--pass' : 'chip--fail'}">σL* ${m.sigmaL} / σY' ${m.sigmaY}</span>` +
+      `<span class="chip ${m.cPass ? 'chip--pass' : 'chip--fail'}">WCAG ${m.wcagPri}:1 / ${m.wcagTer}:1</span>`
+  } catch (err) {
+    metricsEl.innerHTML = `${sizeChip}<span class="chip chip--fail">${err.message}</span>`
+  }
+  window.__READY__ = true
+}
+
+for (const el of [selSchool, selMood, selTone, selView, chkBox, chkText]) {
+  el.addEventListener('change', update)
+}
+await update()
+</script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+{
+  "name": "dsh-song-landscape",
+  "version": "0.1.0",
+  "description": "DSH 宋画风格山水皮肤插件（宋画清供）：四套宋代山水流派（千里青绿 / 溪山巨碑 / 寒江边角 / 雪麓寒林）、古绢昼卷与靛墨夜山双色调、五档天象气韵与宣和装裱细节。",
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "theme",
+    "skin",
+    "song-dynasty",
+    "chinese-painting",
+    "landscape"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./assets/*": "./lib/assets/*"
+  },
+  "files": [
+    "lib",
+    "art/provenance.json",
+    "cordis.patch.yml",
+    "README.md",
+    "NOTICE.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:client": "node tools/build-client.mjs",
+    "verify": "node tools/verify.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

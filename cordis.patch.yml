@@ -1,0 +1,9 @@
+# 宋画清供 · dsh-song-landscape
+#
+# Single loader row whose name matches the package specifier so DSH's
+# client-modules mounts exports["./client"] (lib/client.js) into the web shell.
+# User preferences live in localStorage under dsh-song-landscape:*; no row
+# config or dynamic YAML tag expressions are required.
+- insert:
+    - id: dsh-song-landscape
+      name: dsh-song-landscape
