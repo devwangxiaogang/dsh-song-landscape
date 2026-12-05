@@ -165,8 +165,8 @@ function apply(ctx) {
   let wxBootTimer = 0
   let warmTimer = 0
   let artTimer = 0
-  let wxAbort
-  let wxSeq = 0
+  let wxJob
+  let disposed = false
   let artFade = 0
   let wxTileNow = ''
   let shellTimers = []
@@ -364,23 +364,26 @@ function apply(ctx) {
   }
 
   // ---- live Open-Meteo weather (ONLY active when atmosphere.mode === 'live') ----
+  const weatherEnabled = () => !disposed && forcedMood === null && mode === MODE_SONG && atmosphere.mode === 'live'
+  const ownsWeather = (job) => wxJob === job && weatherEnabled()
+
+  const cancelWeatherJob = () => {
+    const job = wxJob
+    if (!job) return
+    wxJob = undefined
+    clearTimeout(job.timer)
+    job.controller?.abort()
+  }
+
   const stopWeather = () => {
     clearTimeout(wxTimer)
     clearTimeout(wxBootTimer)
     wxTimer = 0
     wxBootTimer = 0
-    if (wxAbort) {
-      try {
-        wxAbort.abort()
-      } catch {
-        /* already settled */
-      }
-      wxAbort = undefined
-    }
-    wxSeq += 1
+    cancelWeatherJob()
   }
 
-  const resolvePlace = async () => {
+  const resolvePlace = async (job) => {
     const city = (atmosphere.city || '').trim()
     if (city === '') return defaultPlace()
     const key = `city:${city.toLowerCase()}`
@@ -388,10 +391,12 @@ function apply(ctx) {
     if (cache && Date.now() - cache.at < 30 * 86400000) return cache
     const res = await fetch(
       `${GEO_ENDPOINT}?name=${encodeURIComponent(city)}&count=1&language=zh&format=json`,
-      { credentials: 'omit' },
+      { credentials: 'omit', signal: job.controller?.signal },
     )
+    if (!ownsWeather(job)) return
     if (!res.ok) throw new Error(`geo http ${res.status}`)
     const body = await res.json()
+    if (!ownsWeather(job)) return
     const first = body && body.results && body.results[0]
     if (!first) throw new Error('city not found')
     const place = { name: first.name, lat: first.latitude, lon: first.longitude, at: Date.now() }
@@ -401,15 +406,15 @@ function apply(ctx) {
 
   const scheduleWx = () => {
     clearTimeout(wxTimer)
-    if (mode !== MODE_SONG || atmosphere.mode !== 'live') return
+    if (!weatherEnabled()) return
     wxTimer = setTimeout(() => {
+      wxTimer = 0
       refreshWeather(false)
     }, wxStatus === 'live' ? WX_TTL : WX_RETRY)
   }
 
   const refreshWeather = async (force) => {
-    if (forcedMood !== null) return
-    if (mode !== MODE_SONG || atmosphere.mode !== 'live') return
+    if (!weatherEnabled()) return
     if (lite()) {
       if (wxStatus !== 'lite') {
         wxStatus = 'lite'
@@ -423,38 +428,37 @@ function apply(ctx) {
       scheduleWx()
       return
     }
-    if (wxAbort) {
-      if (force !== true) return
-      try {
-        wxAbort.abort()
-      } catch {
-        /* ignore */
-      }
-      wxAbort = undefined
-    }
-    const ctrl = typeof AbortController === 'function' ? new AbortController() : undefined
-    wxAbort = ctrl
-    const seq = ++wxSeq
-    const timeoutId = setTimeout(() => {
-      if (ctrl) ctrl.abort()
+    if (wxJob && force !== true) return
+    stopWeather()
+    const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+    const job = { controller, timer: 0 }
+    wxJob = job
+    job.timer = setTimeout(() => {
+      if (!ownsWeather(job)) return
+      cancelWeatherJob()
+      wxStatus = liveWeather.at ? 'stale' : 'error'
+      notify()
+      scheduleWx()
     }, WX_TIMEOUT)
 
     try {
-      const place = await resolvePlace()
+      const place = await resolvePlace(job)
+      if (!ownsWeather(job)) return
       const query =
         `${WX_ENDPOINT}?latitude=${place.lat.toFixed(2)}&longitude=${place.lon.toFixed(2)}` +
         `&current=${WX_FIELDS}&timezone=auto`
       const res = await fetch(query, {
-        signal: ctrl ? ctrl.signal : undefined,
+        signal: job.controller?.signal,
         headers: { accept: 'application/json' },
         credentials: 'omit',
         cache: 'no-store',
       })
+      if (!ownsWeather(job)) return
       if (!res.ok) throw new Error(`weather http ${res.status}`)
       const body = await res.json()
+      if (!ownsWeather(job)) return
       const cur = body && body.current
       if (!cur || typeof cur.weather_code !== 'number') throw new Error('weather payload')
-      if (seq !== wxSeq) return
       liveWeather = {
         mood: moodOfWeather(cur.weather_code, cur.cloud_cover),
         code: cur.weather_code,
@@ -470,12 +474,14 @@ function apply(ctx) {
       writeWeatherCache(liveWeather)
       applyAtmosphere(1500)
     } catch {
-      if (seq === wxSeq) wxStatus = liveWeather.at ? 'stale' : 'error'
+      if (ownsWeather(job)) wxStatus = liveWeather.at ? 'stale' : 'error'
     } finally {
-      clearTimeout(timeoutId)
-      if (wxAbort === ctrl) wxAbort = undefined
-      notify()
-      scheduleWx()
+      if (ownsWeather(job)) {
+        clearTimeout(job.timer)
+        wxJob = undefined
+        notify()
+        scheduleWx()
+      }
     }
   }
 
@@ -843,6 +849,7 @@ function apply(ctx) {
   // Deferred 1.5s live weather fetch ONLY when mode === 'song' && atmosphere.mode === 'live'
   if (mode === MODE_SONG && atmosphere.mode === 'live') {
     wxBootTimer = setTimeout(() => {
+      wxBootTimer = 0
       refreshWeather(false)
     }, 1500)
   }
@@ -850,13 +857,16 @@ function apply(ctx) {
   // Preview/QA helpers attached on module.exports.__art
   const setMood = (mood) => {
     if (mood === null || mood === undefined) {
+      const wasForced = forcedMood !== null
       forcedMood = null
       if (mode === MODE_SONG) applyAtmosphere(0)
+      if (wasForced && weatherEnabled()) refreshWeather(false)
       notify()
       return
     }
     if (MOOD_LIST.indexOf(mood) < 0) return
     forcedMood = mood
+    stopWeather()
     if (mode === MODE_SONG) {
       links.preloadActive(assetFor(school, toneNow(), mood))
       applyAtmosphere(0)
@@ -871,6 +881,7 @@ function apply(ctx) {
 
   // Full zero-residual teardown on fiber unload
   ctx.effect(() => () => {
+    disposed = true
     pending += 1
     stopWeather()
     clearTimeout(warmTimer)
